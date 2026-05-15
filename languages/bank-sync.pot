@@ -1,0 +1,265 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the Bank Sync (FIO) package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: Bank Sync (FIO) 1.0.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-05-15 23:36+0200\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: bank-sync.php:44 bank-sync.php:201
+msgid "Synchronizácia FIO účtov"
+msgstr ""
+
+#: bank-sync.php:45
+msgid "FIO Bank Sync"
+msgstr ""
+
+#: bank-sync.php:55 bank-sync.php:366
+msgid "2x za hodinu"
+msgstr ""
+
+#: bank-sync.php:59
+msgid "Každých 10 minút"
+msgstr ""
+
+#: bank-sync.php:63 bank-sync.php:360
+msgid "Každé 4 hodiny"
+msgstr ""
+
+#: bank-sync.php:67 bank-sync.php:357
+msgid "Každých 6 hodín"
+msgstr ""
+
+#: bank-sync.php:159
+#, php-format
+msgid "Started FIO bank transaction sync schedule: %s"
+msgstr ""
+
+#: bank-sync.php:187
+msgid "Log cleared."
+msgstr ""
+
+#: bank-sync.php:193
+msgid "Sync completed."
+msgstr ""
+
+#: bank-sync.php:198
+msgid "Not scheduled"
+msgstr ""
+
+#: bank-sync.php:213
+msgid "Log a ladenie"
+msgstr ""
+
+#: bank-sync.php:216
+msgid "Enabled:"
+msgstr ""
+
+#: bank-sync.php:216 bank-sync.php:217 bank-sync.php:218
+msgid "Yes"
+msgstr ""
+
+#: bank-sync.php:216 bank-sync.php:217 bank-sync.php:218
+msgid "No"
+msgstr ""
+
+#: bank-sync.php:217
+msgid "Testing mode:"
+msgstr ""
+
+#: bank-sync.php:218
+msgid "Logging:"
+msgstr ""
+
+#: bank-sync.php:219
+msgid "Next scheduled sync:"
+msgstr ""
+
+#: bank-sync.php:225
+msgid "Spustiť synchronizáciu"
+msgstr ""
+
+#: bank-sync.php:226
+msgid "Vymazať log"
+msgstr ""
+
+#: bank-sync.php:230
+msgid "Log"
+msgstr ""
+
+#: bank-sync.php:233
+msgid "No logs yet."
+msgstr ""
+
+#: bank-sync.php:271
+msgid "FIO Bank Transaction Sync"
+msgstr ""
+
+#: bank-sync.php:278
+msgid "Povoliť synchronizáciu"
+msgstr ""
+
+#: bank-sync.php:286
+msgid "Frekvencia spúšťania"
+msgstr ""
+
+#: bank-sync.php:294
+msgid "FIO API Tokeny"
+msgstr ""
+
+#: bank-sync.php:302
+msgid "Povoliť logovanie"
+msgstr ""
+
+#: bank-sync.php:310
+msgid "Testovací režim"
+msgstr ""
+
+#: bank-sync.php:320
+msgid ""
+"Nastavte FIO tokeny pre bankové účty. Synchronizácia skontroluje všetky "
+"tokeny a nájde-platené objednávky."
+msgstr ""
+
+#: bank-sync.php:333
+msgid "Automaticky synchronizovať transakcie s FIO bankou"
+msgstr ""
+
+#: bank-sync.php:351
+msgid "2x denne (09:00 a 21:00)"
+msgstr ""
+
+#: bank-sync.php:354
+msgid "1x denne (21:00)"
+msgstr ""
+
+#: bank-sync.php:363
+msgid "Každú hodinu"
+msgstr ""
+
+#: bank-sync.php:369
+msgid "Každých 10 minut"
+msgstr ""
+
+#: bank-sync.php:375
+msgid "Info:"
+msgstr ""
+
+#: bank-sync.php:376
+msgid ""
+"WordPress cron (DISABLE_WP_CRON) je vypnutý. Synchronizácia bude spúšťaná "
+"cez systémový cron (shell)."
+msgstr ""
+
+#: bank-sync.php:390
+msgid "Povoliť logovanie synchronizácie"
+msgstr ""
+
+#: bank-sync.php:393
+msgid "Logy sa zobrazujú nižšie na tejto stránke."
+msgstr ""
+
+#: bank-sync.php:406
+msgid "Testovací režim - len čítať dáta a zapísať do logu čo by sa vykonalo"
+msgstr ""
+
+#: bank-sync.php:409
+msgid "V testovacom režime sa nevykonávajú žiadne zmeny objednávok."
+msgstr ""
+
+#: bank-sync.php:443
+msgid "Zmeniť"
+msgstr ""
+
+#: bank-sync.php:451
+msgid "Nový FIO token"
+msgstr ""
+
+#: bank-sync.php:454
+msgid "Zrušiť"
+msgstr ""
+
+#: bank-sync.php:472
+msgid "Aktívny"
+msgstr ""
+
+#: bank-sync.php:475
+msgid "Odstrániť"
+msgstr ""
+
+#: bank-sync.php:481
+msgid "Pridať ďalší token"
+msgstr ""
+
+#: bank-sync.php:559
+msgid "No on-hold orders found. Stopping FIO bank transaction sync schedule."
+msgstr ""
+
+#: bank-sync.php:564
+msgid "Starting FIO bank transaction sync..."
+msgstr ""
+
+#: bank-sync.php:578
+#, php-format
+msgid "Fetching from %s"
+msgstr ""
+
+#: bank-sync.php:615
+#, php-format
+msgid "Sync completed. Total orders processed: %d"
+msgstr ""
+
+#: bank-sync.php:618
+msgid "No on-hold orders remain. Stopping FIO bank transaction sync schedule."
+msgstr ""
+
+#: bank-sync.php:625
+msgid "Token je prázdny!"
+msgstr ""
+
+#: bank-sync.php:632
+msgid "Nepodarilo sa dešifrovať token!"
+msgstr ""
+
+#: bank-sync.php:633
+msgid "Failed to decrypt FIO token"
+msgstr ""
+
+#: bank-sync.php:708
+msgid "Testovací režim: Kontrola objednávok..."
+msgstr ""
+
+#: bank-sync.php:742
+#, php-format
+msgid "TEST: Order #%d by sa zmenil na \"processing\". VS: %s, Amount: %s"
+msgstr ""
+
+#: bank-sync.php:749
+#, php-format
+msgid "Paid via FIO bank sync. VS: %s, Amount: %s"
+msgstr ""
+
+#: bank-sync.php:754
+#, php-format
+msgid "Order #%d: zmenený na \"processing\". VS: %s, Amount: %s"
+msgstr ""
+
+#: bank-sync.php:767
+#, php-format
+msgid "Testovací režim: Celkom by sa spracovalo %d objednávok."
+msgstr ""
+
+#: bank-sync.php:784
+msgid "Accounts: "
+msgstr ""
