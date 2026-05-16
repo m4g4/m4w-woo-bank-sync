@@ -9,7 +9,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-class M4W_Bank_Transaction_Sync {
+class M4W_Woo_Bank_Transaction_Sync {
 
     private $SETTINGS_PAGE = 'm4w_bank_sync_settings';
     const OPTION_GROUP  = 'm4w_bank_sync_options';
@@ -855,4 +855,4 @@ public function render_logging_field() {
     }
 }
 
-new M4W_Bank_Transaction_Sync();
+new M4W_Woo_Bank_Transaction_Sync();
