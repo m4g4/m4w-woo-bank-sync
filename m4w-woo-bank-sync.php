@@ -428,9 +428,40 @@ public function render_logging_field() {
             ));
         }
         ?>
+        <style>
+        .fio-token-row {
+            margin-bottom: 12px;
+            padding: 14px;
+            background: #f9f9f9;
+            border: 1px solid #ddd;
+        }
+        .fio-token-row input.regular-text {
+            display: block;
+            margin-bottom: 8px;
+            width: 100%;
+            max-width: 420px;
+        }
+        .fio-token-row .fio-token-display,
+        .fio-token-row .fio-token-input {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+        .fio-token-row .fio-token-display input.regular-text,
+        .fio-token-row .fio-token-input input.regular-text {
+            margin-bottom: 0;
+        }
+        .fio-token-actions {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-top: 4px;
+        }
+        </style>
         <div id="fio-tokens-wrapper">
             <?php foreach ($tokens as $index => $tok) : ?>
-            <div class="fio-token-row" style="margin-bottom: 10px; padding: 10px; background: #f9f9f9;">
+            <div class="fio-token-row">
                 <input type="text"
                        name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[<?php echo $index; ?>][name]"
                        value="<?php echo esc_attr($tok['name'] ?? ''); ?>"
@@ -469,17 +500,19 @@ public function render_logging_field() {
                 />
                 <?php endif; ?>
 
-                <label>
-                    <input type="checkbox"
-                           name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[<?php echo $index; ?>][enabled]"
-                           value="1"
-                        <?php checked(1, $tok['enabled'] ?? 0); ?>
-                    />
-                    <?php _e('Aktívny', 'bank-sync'); ?>
-                </label>
-                <button type="button" class="button wcs-remove-token" <?php echo (count($tokens) <= 1) ? 'style="display:none;"' : ''; ?>>
-                    <?php _e('Odstrániť', 'bank-sync'); ?>
-                </button>
+                <div class="fio-token-actions">
+                    <label>
+                        <input type="checkbox"
+                               name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[<?php echo $index; ?>][enabled]"
+                               value="1"
+                            <?php checked(1, $tok['enabled'] ?? 0); ?>
+                        />
+                        <?php _e('Aktívny', 'bank-sync'); ?>
+                    </label>
+                    <button type="button" class="button wcs-remove-token" <?php echo (count($tokens) <= 1) ? 'style="display:none;"' : ''; ?>>
+                        <?php _e('Odstrániť', 'bank-sync'); ?>
+                    </button>
+                </div>
             </div>
             <?php endforeach; ?>
         </div>
@@ -490,11 +523,12 @@ public function render_logging_field() {
         jQuery(document).ready(function($) {
             $('.wcs-add-token').on('click', function() {
                 var count = $('.fio-token-row').length;
-                var html = '<div class="fio-token-row" style="margin-bottom: 10px; padding: 10px; background: #f9f9f9;">' +
-                    '<input type="text" name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[' + count + '][name]" value="" class="regular-text" placeholder="Názov účtu" /> ' +
-                    '<input type="text" name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[' + count + '][token]" value="" class="regular-text" placeholder="FIO token" /> ' +
-                    '<label><input type="checkbox" name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[' + count + '][enabled]" value="1" /> Aktívny</label> ' +
-                    '<button type="button" class="button wcs-remove-token">Odstrániť</button></div>';
+                var html = '<div class="fio-token-row">' +
+                    '<input type="text" name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[' + count + '][name]" value="" class="regular-text" placeholder="Názov účtu" />' +
+                    '<input type="text" name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[' + count + '][token]" value="" class="regular-text" placeholder="FIO token" />' +
+                    '<div class="fio-token-actions">' +
+                    '<label><input type="checkbox" name="<?php echo esc_attr(self::OPTION_TOKENS); ?>[' + count + '][enabled]" value="1" /> Aktívny</label>' +
+                    '<button type="button" class="button wcs-remove-token">Odstrániť</button></div></div>';
                 $('#fio-tokens-wrapper').append(html);
                 update_remove_buttons();
             });
