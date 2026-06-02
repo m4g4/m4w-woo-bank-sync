@@ -889,4 +889,21 @@ public function render_logging_field() {
     }
 }
 
-new M4W_Woo_Bank_Transaction_Sync();
+if (!function_exists('m4w_woo_bank_sync_bootstrap')) {
+    function m4w_woo_bank_sync_bootstrap() {
+        static $loaded = false;
+
+        if ($loaded || (!class_exists('WooCommerce') && !function_exists('WC'))) {
+            return;
+        }
+
+        $loaded = true;
+        new M4W_Woo_Bank_Transaction_Sync();
+    }
+}
+
+if (did_action('plugins_loaded')) {
+    m4w_woo_bank_sync_bootstrap();
+} else {
+    add_action('plugins_loaded', 'm4w_woo_bank_sync_bootstrap', 0);
+}
