@@ -1,13 +1,19 @@
 <?php
 /*
 Plugin Name: M4W Bank Sync
-Description: Syncs bank transactions automatically.
-Version: 1.0
+Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
+Version: 1.0.1
+Author: m4g4
+License: MIT
+Text Domain: m4w-bank-sync
+Domain Path: /languages
 */
 
 if (!defined('ABSPATH')) {
     exit;
 }
+
+define('M4W_BANK_SYNC_VERSION', '1.0.1');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -889,21 +895,8 @@ public function render_logging_field() {
     }
 }
 
-if (!function_exists('m4w_woo_bank_sync_bootstrap')) {
-    function m4w_woo_bank_sync_bootstrap() {
-        static $loaded = false;
+add_action('woocommerce_loaded', 'm4w_woo_bank_sync_bootstrap');
 
-        if ($loaded || (!class_exists('WooCommerce') && !function_exists('WC'))) {
-            return;
-        }
-
-        $loaded = true;
-        new M4W_Woo_Bank_Transaction_Sync();
-    }
-}
-
-if (did_action('plugins_loaded')) {
-    m4w_woo_bank_sync_bootstrap();
-} else {
-    add_action('plugins_loaded', 'm4w_woo_bank_sync_bootstrap', 0);
+function m4w_woo_bank_sync_bootstrap() {
+    new M4W_Woo_Bank_Transaction_Sync();
 }
