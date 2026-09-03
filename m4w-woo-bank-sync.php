@@ -2,7 +2,7 @@
 /*
 Plugin Name: M4W Bank Sync
 Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
-Version: 1.0.1
+Version: 1.1.0
 Author: m4g4
 License: MIT
 Text Domain: m4w-bank-sync
@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('M4W_BANK_SYNC_VERSION', '1.0.1');
+define('M4W_BANK_SYNC_VERSION', '1.1.0');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -26,6 +26,9 @@ class M4W_Woo_Bank_Transaction_Sync {
     const OPTION_SCHEDULE = 'm4w_bank_sync_schedule';
     const CRON_HOOK       = 'm4w_bank_transaction_sync_cron';
     const LOG_OPTION      = 'm4w_bank_sync_log';
+    const EVENTS_OPTION   = 'm4w_bank_sync_events';
+    const OPTION_ERROR_EMAIL = 'm4w_bank_sync_error_email';
+    const OPTION_EMAIL_EVENTS = 'm4w_bank_sync_email_events';
     const API_URL         = 'https://fioapi.fio.cz/v1/rest/periods';
 
     const SCHEDULE_TWICE_DAILY  = 'twice_daily';
@@ -52,10 +55,11 @@ class M4W_Woo_Bank_Transaction_Sync {
     }
 
     public function admin_menu() {
-        add_options_page(
+        add_submenu_page(
+            'woocommerce',
             __('Synchronizácia FIO účtov', 'bank-sync'),
             __('FIO Bank Sync', 'bank-sync'),
-            'manage_options',
+            'manage_woocommerce',
             $this->SETTINGS_PAGE,
             array($this, 'settings')
         );
@@ -199,6 +203,12 @@ class M4W_Woo_Bank_Transaction_Sync {
             echo '<div class="updated"><p>' . __('Log cleared.', 'bank-sync') . '</p></div>';
         }
 
+        if (isset($_POST['clear_events'])) {
+            check_admin_referer('wcs_bank_sync_debug_action');
+            self::clear_events();
+            echo '<div class="updated"><p>' . __('Events cleared.', 'bank-sync') . '</p></div>';
+        }
+
         if (isset($_POST['run_sync'])) {
             check_admin_referer('wcs_bank_sync_debug_action');
             $this->run_sync();
@@ -206,6 +216,7 @@ class M4W_Woo_Bank_Transaction_Sync {
         }
 
         $logs = self::get_log();
+        $events = self::get_events();
         $event = wp_get_scheduled_event(self::CRON_HOOK);
         $next_run = $event ? wp_date('Y-m-d H:i:s', $event->timestamp, wp_timezone()) : __('Not scheduled', 'bank-sync');
         ?>
@@ -236,11 +247,85 @@ class M4W_Woo_Bank_Transaction_Sync {
                 <p>
                     <button type="submit" name="run_sync" class="button button-primary"><?php _e('Spustiť synchronizáciu', 'bank-sync'); ?></button>
                     <button type="submit" name="clear_log" class="button"><?php _e('Vymazať log', 'bank-sync'); ?></button>
+                    <button type="submit" name="clear_events" class="button"><?php _e('Vymazať udalosti', 'bank-sync'); ?></button>
                 </p>
             </form>
 
-            <h3><?php _e('Log', 'bank-sync'); ?></h3>
-            <textarea readonly style="width: 100%; height: 400px; font-family: monospace;"><?php
+            <hr>
+
+            <h2><?php _e('Udalosti', 'bank-sync'); ?></h2>
+
+            <?php if (empty($events)) : ?>
+                <p><?php _e('Žiadne udalosti.', 'bank-sync'); ?></p>
+            <?php else : ?>
+                <style>
+                .m4w-bank-sync-events-table {
+                    margin-top: 10px;
+                }
+                .m4w-bank-sync-events-table .event-type-badge {
+                    display: inline-block;
+                    padding: 2px 8px;
+                    border-radius: 3px;
+                    color: #fff;
+                    font-size: 12px;
+                }
+                .m4w-bank-sync-events-table .event-type-wrong_amount {
+                    background: #d63638;
+                }
+                .m4w-bank-sync-events-table .event-type-unmatched_payment {
+                    background: #dba617;
+                }
+                .m4w-bank-sync-events-table .event-type-matched {
+                    background: #46b450;
+                }
+                </style>
+                <table class="widefat striped m4w-bank-sync-events-table">
+                    <thead>
+                        <tr>
+                            <th><?php _e('Čas', 'bank-sync'); ?></th>
+                            <th><?php _e('Typ', 'bank-sync'); ?></th>
+                            <th><?php _e('Objednávka', 'bank-sync'); ?></th>
+                            <th><?php _e('VS', 'bank-sync'); ?></th>
+                            <th><?php _e('Suma', 'bank-sync'); ?></th>
+                            <th><?php _e('Očakávaná suma', 'bank-sync'); ?></th>
+                            <th><?php _e('Správa', 'bank-sync'); ?></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach (array_reverse($events) as $event) : ?>
+                            <?php
+                            if ($event['type'] === 'wrong_amount') {
+                                $type_label = __('Nesprávna suma', 'bank-sync');
+                            } elseif ($event['type'] === 'unmatched_payment') {
+                                $type_label = __('Nepárovaná platba', 'bank-sync');
+                            } elseif ($event['type'] === 'matched') {
+                                $type_label = __('Úspešne spárované', 'bank-sync');
+                            } else {
+                                $type_label = esc_html($event['type']);
+                            }
+                            $order_id = !empty($event['order_id']) ? $event['order_id'] : '-';
+                            $vs_label = !empty($event['tx_vs']) ? $event['tx_vs'] : '-';
+                            $amount_label = !empty($event['tx_amount']) ? number_format((float) $event['tx_amount'], 2, ',', ' ') : '-';
+                            $expected_label = !empty($event['expected']) ? $event['expected'] : '-';
+                            ?>
+                            <tr>
+                                <td><?php echo esc_html($event['timestamp']); ?></td>
+                                <td><span class="event-type-badge event-type-<?php echo esc_attr($event['type']); ?>"><?php echo $type_label; ?></span></td>
+                                <td><?php echo esc_html($order_id); ?></td>
+                                <td><?php echo esc_html($vs_label); ?></td>
+                                <td><?php echo esc_html($amount_label); ?></td>
+                                <td><?php echo esc_html($expected_label); ?></td>
+                                <td><?php echo esc_html($event['message']); ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+            <?php endif; ?>
+
+            <hr>
+
+            <h2><?php _e('Log', 'bank-sync'); ?></h2>
+            <textarea readonly style="width: 100%; height: 150px; font-family: monospace;"><?php
                 if (empty($logs)) {
                     _e('No logs yet.', 'bank-sync');
                 } else {
@@ -276,6 +361,16 @@ class M4W_Woo_Bank_Transaction_Sync {
             self::OPTION_GROUP,
             self::OPTION_TESTING,
             array('type' => 'boolean', 'sanitize_callback' => 'absint', 'default' => 0)
+        );
+        register_setting(
+            self::OPTION_GROUP,
+            self::OPTION_ERROR_EMAIL,
+            array('sanitize_callback' => 'sanitize_email', 'default' => '')
+        );
+        register_setting(
+            self::OPTION_GROUP,
+            self::OPTION_EMAIL_EVENTS,
+            array('sanitize_callback' => array($this, 'sanitize_email_events'), 'default' => array())
         );
 
         add_settings_section(
@@ -321,6 +416,22 @@ class M4W_Woo_Bank_Transaction_Sync {
             self::OPTION_TESTING,
             __('Testovací režim', 'bank-sync'),
             array($this, 'render_testing_field'),
+            $this->SETTINGS_PAGE,
+            'm4w_bank_sync_section'
+        );
+
+        add_settings_field(
+            self::OPTION_ERROR_EMAIL,
+            __('Email pre chyby', 'bank-sync'),
+            array($this, 'render_error_email_field'),
+            $this->SETTINGS_PAGE,
+            'm4w_bank_sync_section'
+        );
+
+        add_settings_field(
+            self::OPTION_EMAIL_EVENTS,
+            __('Emailové notifikácie', 'bank-sync'),
+            array($this, 'render_email_events_field'),
             $this->SETTINGS_PAGE,
             'm4w_bank_sync_section'
         );
@@ -421,6 +532,116 @@ public function render_logging_field() {
             <?php _e('V testovacom režime sa nevykonávajú žiadne zmeny objednávok.', 'bank-sync'); ?>
         </p>
         <?php
+    }
+
+    public function render_error_email_field() {
+        $email = get_option(self::OPTION_ERROR_EMAIL, '');
+        ?>
+        <input type="email"
+               name="<?php echo esc_attr(self::OPTION_ERROR_EMAIL); ?>"
+               value="<?php echo esc_attr($email); ?>"
+               class="regular-text"
+               placeholder="sprava@priklad.sk"
+        />
+        <p class="description">
+            <?php _e('Ak je vyplnený, pri každej novej chybe sa na tento email odošle upozornenie. Ak je prázdny, emaily sa neodosielajú.', 'bank-sync'); ?>
+        </p>
+        <?php
+    }
+
+    public function render_email_events_field() {
+        $settings = get_option(self::OPTION_EMAIL_EVENTS, array());
+
+        $defaults = $this->email_event_defaults();
+
+        $enabled = $settings['enabled'] ?? array();
+        ?>
+        <p class="description">
+            <?php _e('Začiarknutím každej udalosti aktivujete emailovú notifikáciu a môžete upraviť jej obsah a predmet.', 'bank-sync'); ?>
+        </p>
+
+        <?php foreach ($defaults as $key => $event) :
+            $is_checked = in_array($key, (array) $enabled, true);
+            $subject = $settings['subjects'][$key] ?? $event['subject'];
+            $body = $settings['bodies'][$key] ?? $event['body'];
+            ?>
+            <div class="m4w-bank-sync-email-event" style="margin-bottom:16px; padding:12px; background:#f9f9f9; border:1px solid #ddd;">
+                <label>
+                    <input type="checkbox"
+                           name="<?php echo esc_attr(self::OPTION_EMAIL_EVENTS); ?>[enabled][]"
+                           value="<?php echo esc_attr($key); ?>"
+                        <?php checked(true, $is_checked); ?>
+                           class="m4w-email-event-toggle"
+                           data-target="m4w-email-event-<?php echo esc_attr($key); ?>"
+                    />
+                    <?php echo esc_html($event['label']); ?>
+                </label>
+
+                <div id="m4w-email-event-<?php echo esc_attr($key); ?>" class="m4w-email-event-fields" <?php echo $is_checked ? '' : 'style="display:none;"'; ?>>
+                    <p>
+                        <input type="text"
+                               name="<?php echo esc_attr(self::OPTION_EMAIL_EVENTS); ?>[subjects][<?php echo esc_attr($key); ?>]"
+                               value="<?php echo esc_attr($subject); ?>"
+                               class="regular-text"
+                               placeholder="<?php esc_attr_e('Predmet emailu', 'bank-sync'); ?>"
+                        />
+                    </p>
+                    <p>
+                        <textarea name="<?php echo esc_attr(self::OPTION_EMAIL_EVENTS); ?>[bodies][<?php echo esc_attr($key); ?>]"
+                                  rows="8"
+                                  style="width:100%;"
+                                  placeholder="<?php esc_attr_e('Obsah emailu', 'bank-sync'); ?>"
+                        ><?php echo esc_textarea($body); ?></textarea>
+                    </p>
+                    <p class="description">
+                        <?php _e('Dostupné zástupné symboly: %time%, %site%, %type%, %message%, %order%, %vs%, %amount%, %expected%', 'bank-sync'); ?>
+                    </p>
+                </div>
+            </div>
+        <?php endforeach; ?>
+
+        <script>
+        jQuery(document).ready(function($) {
+            $(document).on('change', '.m4w-email-event-toggle', function() {
+                var target = $('#' + $(this).data('target'));
+                if ($(this).is(':checked')) {
+                    target.show();
+                } else {
+                    target.hide();
+                }
+            });
+        });
+        </script>
+        <?php
+    }
+
+    public function sanitize_email_events($input) {
+        $clean = array();
+
+        if (!is_array($input)) {
+            return $clean;
+        }
+
+        $allowed = array('wrong_amount', 'unmatched_payment', 'matched');
+
+        $enabled = array();
+        foreach ((array) ($input['enabled'] ?? array()) as $key) {
+            if (in_array($key, $allowed, true)) {
+                $enabled[] = $key;
+            }
+        }
+        $clean['enabled'] = $enabled;
+
+        foreach ($allowed as $key) {
+            if (isset($input['subjects'][$key])) {
+                $clean['subjects'][$key] = sanitize_text_field($input['subjects'][$key]);
+            }
+            if (isset($input['bodies'][$key])) {
+                $clean['bodies'][$key] = sanitize_textarea_field($input['bodies'][$key]);
+            }
+        }
+
+        return $clean;
     }
 
     public function render_tokens_field() {
@@ -648,6 +869,7 @@ public function render_logging_field() {
             }
 
             $processed = $this->process_on_hold_orders($transactions, $on_hold_orders);
+            $this->detect_unmatched_payments($transactions, $on_hold_orders);
             $processed_total += $processed;
 
             $summary['tx_count'] = count($transactions);
@@ -763,6 +985,7 @@ public function render_logging_field() {
         }
 
         $processed = 0;
+        $logged_wrong_amount = array();
 
         foreach ($orders as $order_id) {
             $order = wc_get_order($order_id);
@@ -803,8 +1026,36 @@ public function render_logging_field() {
                             number_format($tx_amount, 2, ',', ' ')
                         ));
                     }
+                    $this->log_event('matched', sprintf(
+                        __('Platba pre objednávku #%d bola úspešne spárovaná. VS: %s, Suma: %s', 'bank-sync'),
+                        $order_id,
+                        $vs,
+                        number_format($tx_amount, 2, ',', ' ')
+                    ), array(
+                        'tx_amount' => $tx_amount,
+                        'tx_vs'     => $vs,
+                        'order_id'  => $order_id,
+                        'expected'  => number_format($order_total, 2, ',', ' '),
+                    ));
                     $processed++;
                     break;
+                }
+
+                $wrong_key = $tx_vs . '|' . $tx_amount;
+                if ($tx_vs === $vs && $tx_amount < $order_total && !isset($logged_wrong_amount[$wrong_key])) {
+                    $logged_wrong_amount[$wrong_key] = true;
+                    $this->log_event('wrong_amount', sprintf(
+                        __('VS %s: zaplatená suma %s je menšia ako požadovaná suma %s pre objednávku #%d', 'bank-sync'),
+                        $vs,
+                        number_format($tx_amount, 2, ',', ' '),
+                        number_format($order_total, 2, ',', ' '),
+                        $order_id
+                    ), array(
+                        'tx_amount' => $tx_amount,
+                        'tx_vs'     => $tx_vs,
+                        'order_id'  => $order_id,
+                        'expected'  => number_format($order_total, 2, ',', ' '),
+                    ));
                 }
             }
         }
@@ -814,6 +1065,77 @@ public function render_logging_field() {
         }
 
         return $processed;
+    }
+
+    protected function detect_unmatched_payments($transactions, $orders = null) {
+        if ($orders === null) {
+            $orders = $this->get_on_hold_order_ids();
+        }
+
+        if (empty($orders)) {
+            return;
+        }
+
+        $order_vs_map = array();
+        $order_totals = array();
+
+        foreach ($orders as $order_id) {
+            $order = wc_get_order($order_id);
+
+            if (!$order || !$order->has_status('on-hold')) {
+                continue;
+            }
+
+            $order_total = $order->get_total();
+            $vs = $order->get_meta('_order_variable_symbol') ?: (string) $order->get_id();
+
+            $order_vs_map[$vs] = $order_id;
+            $order_totals[] = array(
+                'order_id' => $order_id,
+                'total'    => $order_total,
+                'vs'       => $vs,
+            );
+        }
+
+        $logged_unmatched = array();
+
+        foreach ($transactions as $tx) {
+            $tx_vs = $tx['vs'] ?? '';
+            $tx_amount = $tx['amount'] ?? 0;
+
+            $vs_matches = !empty($tx_vs) && isset($order_vs_map[$tx_vs]);
+
+            if ($vs_matches) {
+                continue;
+            }
+
+            $tx_key = $tx_vs . '|' . $tx_amount;
+            if (isset($logged_unmatched[$tx_key])) {
+                continue;
+            }
+
+            foreach ($order_totals as $ot) {
+                if ($tx_amount >= $ot['total']) {
+                    $logged_unmatched[$tx_key] = true;
+
+                    $vs_label = !empty($tx_vs) ? $tx_vs : __(' prázdny', 'bank-sync');
+                    $this->log_event('unmatched_payment', sprintf(
+                        __('Platba %s (VS: %s) zodpovedá sume objednávky #%d (%s), ale VS sa nezhoduje', 'bank-sync'),
+                        number_format($tx_amount, 2, ',', ' '),
+                        $vs_label,
+                        $ot['order_id'],
+                        number_format($ot['total'], 2, ',', ' ')
+                    ), array(
+                        'tx_amount' => $tx_amount,
+                        'tx_vs'     => $tx_vs,
+                        'order_id'  => null,
+                        'expected'  => number_format($ot['total'], 2, ',', ' '),
+                    ));
+
+                    break;
+                }
+            }
+        }
     }
 
     private function format_accounts_summary($accounts) {
@@ -892,6 +1214,103 @@ public function render_logging_field() {
 
     public static function clear_log() {
         update_option(self::LOG_OPTION, array());
+    }
+
+    protected function log_event($type, $message, $data = array()) {
+        $timestamp = current_time('mysql');
+        $entry = array(
+            'timestamp' => $timestamp,
+            'type'      => $type,
+            'message'   => $message,
+            'tx_amount' => $data['tx_amount'] ?? 0,
+            'tx_vs'     => $data['tx_vs'] ?? '',
+            'order_id'  => $data['order_id'] ?? null,
+            'expected'  => $data['expected'] ?? '',
+        );
+
+        $events = get_option(self::EVENTS_OPTION, array());
+
+        if (!is_array($events)) {
+            $events = array();
+        }
+
+        $events[] = $entry;
+
+        if (count($events) > 100) {
+            $events = array_slice($events, -100);
+        }
+
+        update_option(self::EVENTS_OPTION, $events);
+
+        $this->notify_error_recipient($entry);
+    }
+
+    protected function notify_error_recipient($entry) {
+        $to = get_option(self::OPTION_ERROR_EMAIL, '');
+
+        if (empty($to) || !is_email($to)) {
+            return;
+        }
+
+        $type = $entry['type'];
+
+        $email_events = get_option(self::OPTION_EMAIL_EVENTS, array());
+        $enabled = (array) ($email_events['enabled'] ?? array());
+
+        if (!in_array($type, $enabled, true)) {
+            return;
+        }
+
+        $defaults = $this->email_event_defaults();
+
+        $subject = !empty($email_events['subjects'][$type]) ? $email_events['subjects'][$type] : $defaults[$type]['subject'];
+        $body    = !empty($email_events['bodies'][$type])    ? $email_events['bodies'][$type]    : $defaults[$type]['body'];
+
+        $type_label = $defaults[$type]['label'];
+
+        $replacements = array(
+            '%time%'     => $entry['timestamp'],
+            '%site%'     => wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES),
+            '%type%'     => $type_label,
+            '%message%'  => $entry['message'],
+            '%order%'    => !empty($entry['order_id']) ? $entry['order_id'] : '-',
+            '%vs%'       => !empty($entry['tx_vs']) ? $entry['tx_vs'] : '-',
+            '%amount%'   => !empty($entry['tx_amount']) ? number_format((float) $entry['tx_amount'], 2, ',', ' ') : '-',
+            '%expected%' => !empty($entry['expected']) ? $entry['expected'] : '-',
+        );
+
+        $subject = str_replace(array_keys($replacements), array_values($replacements), $subject);
+        $body    = str_replace(array_keys($replacements), array_values($replacements), $body);
+
+        wp_mail($to, $subject, $body);
+    }
+
+    private function email_event_defaults() {
+        return array(
+            'wrong_amount' => array(
+                'label'   => __('Nesprávna suma', 'bank-sync'),
+                'subject' => __('[%site%] FIO Bank Sync: Nesprávna suma', 'bank-sync'),
+                'body'    => __("Čas: %time%\nTyp: Nesprávna suma\nSpráva: %message%\nObjednávka: %order%\nVS: %vs%\nSuma: %amount%\nOčakávaná suma: %expected%\n\nTáto správa bola odoslaná automaticky systémom M4W Bank Sync.", 'bank-sync'),
+            ),
+            'unmatched_payment' => array(
+                'label'   => __('Nepárovaná platba', 'bank-sync'),
+                'subject' => __('[%site%] FIO Bank Sync: Nepárovaná platba', 'bank-sync'),
+                'body'    => __("Čas: %time%\nTyp: Nepárovaná platba\nSpráva: %message%\nObjednávka: %order%\nVS: %vs%\nSuma: %amount%\nOčakávaná suma: %expected%\n\nTáto správa bola odoslaná automaticky systémom M4W Bank Sync.", 'bank-sync'),
+            ),
+            'matched' => array(
+                'label'   => __('Úspešne spárované', 'bank-sync'),
+                'subject' => __('[%site%] FIO Bank Sync: Úspešne spárované', 'bank-sync'),
+                'body'    => __("Čas: %time%\nTyp: Úspešne spárované\nSpráva: %message%\nObjednávka: %order%\nVS: %vs%\nSuma: %amount%\n\nTáto správa bola odoslaná automaticky systémom M4W Bank Sync.", 'bank-sync'),
+            ),
+        );
+    }
+
+    public static function get_events() {
+        return get_option(self::EVENTS_OPTION, array());
+    }
+
+    public static function clear_events() {
+        update_option(self::EVENTS_OPTION, array());
     }
 }
 
