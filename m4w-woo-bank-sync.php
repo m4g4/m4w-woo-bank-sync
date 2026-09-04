@@ -1339,6 +1339,7 @@ public function render_logging_field() {
     public static function get_events() {
         return get_option(self::EVENTS_OPTION, array());
     }
+}
 
 add_action('woocommerce_loaded', 'm4w_woo_bank_sync_bootstrap');
 
