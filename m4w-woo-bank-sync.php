@@ -1036,10 +1036,10 @@ public function render_logging_field() {
                 }
 
                 $wrong_key = $tx_vs . '|' . $tx_amount;
-                if ($tx_vs === $vs && $tx_amount < $order_total && !isset($logged_wrong_amount[$wrong_key])) {
+                if ($tx_vs === $vs && $tx_amount != $order_total && !isset($logged_wrong_amount[$wrong_key])) {
                     $logged_wrong_amount[$wrong_key] = true;
                     $this->log_event('wrong_amount', sprintf(
-                        __('VS %s: zaplatená suma %s je menšia ako požadovaná suma %s pre objednávku #%d', 'bank-sync'),
+                        __('VS %s: zaplatená suma %s sa nezhoduje s požadovanou sumou %s pre objednávku #%d', 'bank-sync'),
                         $vs,
                         number_format($tx_amount, 2, ',', ' '),
                         number_format($order_total, 2, ',', ' '),
