@@ -2,7 +2,7 @@
 /*
 Plugin Name: M4W Bank Sync
 Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
-Version: 1.1.0
+Version: 1.1.1
 Author: m4g4
 License: MIT
 Text Domain: m4w-bank-sync
@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('M4W_BANK_SYNC_VERSION', '1.1.0');
+define('M4W_BANK_SYNC_VERSION', '1.1.1');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -29,6 +29,7 @@ class M4W_Woo_Bank_Transaction_Sync {
     const EVENTS_OPTION   = 'm4w_bank_sync_events';
     const OPTION_ERROR_EMAIL = 'm4w_bank_sync_error_email';
     const OPTION_EMAIL_EVENTS = 'm4w_bank_sync_email_events';
+    const OPTION_EMAILED_EVENTS = 'm4w_bank_sync_emailed_events';
     const API_URL         = 'https://fioapi.fio.cz/v1/rest/periods';
 
     const SCHEDULE_TWICE_DAILY  = 'twice_daily';
@@ -203,12 +204,6 @@ class M4W_Woo_Bank_Transaction_Sync {
             echo '<div class="updated"><p>' . __('Log cleared.', 'bank-sync') . '</p></div>';
         }
 
-        if (isset($_POST['clear_events'])) {
-            check_admin_referer('wcs_bank_sync_debug_action');
-            self::clear_events();
-            echo '<div class="updated"><p>' . __('Events cleared.', 'bank-sync') . '</p></div>';
-        }
-
         if (isset($_POST['run_sync'])) {
             check_admin_referer('wcs_bank_sync_debug_action');
             $this->run_sync();
@@ -247,7 +242,6 @@ class M4W_Woo_Bank_Transaction_Sync {
                 <p>
                     <button type="submit" name="run_sync" class="button button-primary"><?php _e('Spustiť synchronizáciu', 'bank-sync'); ?></button>
                     <button type="submit" name="clear_log" class="button"><?php _e('Vymazať log', 'bank-sync'); ?></button>
-                    <button type="submit" name="clear_events" class="button"><?php _e('Vymazať udalosti', 'bank-sync'); ?></button>
                 </p>
             </form>
 
@@ -1115,7 +1109,7 @@ public function render_logging_field() {
             }
 
             foreach ($order_totals as $ot) {
-                if ($tx_amount >= $ot['total']) {
+                if ($tx_amount == $ot['total']) {
                     $logged_unmatched[$tx_key] = true;
 
                     $vs_label = !empty($tx_vs) ? $tx_vs : __(' prázdny', 'bank-sync');
@@ -1228,10 +1222,21 @@ public function render_logging_field() {
             'expected'  => $data['expected'] ?? '',
         );
 
+        $fingerprint = $this->generate_event_fingerprint($entry);
+
         $events = get_option(self::EVENTS_OPTION, array());
 
         if (!is_array($events)) {
             $events = array();
+        }
+
+        $existing_fingerprints = array();
+        foreach ($events as $existing_entry) {
+            $existing_fingerprints[] = $this->generate_event_fingerprint($existing_entry);
+        }
+
+        if (in_array($fingerprint, $existing_fingerprints, true)) {
+            return;
         }
 
         $events[] = $entry;
@@ -1261,6 +1266,17 @@ public function render_logging_field() {
             return;
         }
 
+        $fingerprint = $this->generate_event_fingerprint($entry);
+        $emailed_events = get_option(self::OPTION_EMAILED_EVENTS, array());
+
+        if (!is_array($emailed_events)) {
+            $emailed_events = array();
+        }
+
+        if (in_array($fingerprint, $emailed_events, true)) {
+            return;
+        }
+
         $defaults = $this->email_event_defaults();
 
         $subject = !empty($email_events['subjects'][$type]) ? $email_events['subjects'][$type] : $defaults[$type]['subject'];
@@ -1282,7 +1298,22 @@ public function render_logging_field() {
         $subject = str_replace(array_keys($replacements), array_values($replacements), $subject);
         $body    = str_replace(array_keys($replacements), array_values($replacements), $body);
 
-        wp_mail($to, $subject, $body);
+        if (wp_mail($to, $subject, $body)) {
+            $emailed_events[] = $fingerprint;
+            if (count($emailed_events) > 500) {
+                $emailed_events = array_slice($emailed_events, -500);
+            }
+            update_option(self::OPTION_EMAILED_EVENTS, $emailed_events);
+        }
+    }
+
+    private function generate_event_fingerprint($entry) {
+        return sprintf('%s|%s|%s|%s',
+            $entry['type'],
+            $entry['tx_vs'] ?? '',
+            $entry['tx_amount'] ?? 0,
+            $entry['order_id'] ?? 0
+        );
     }
 
     private function email_event_defaults() {
@@ -1308,11 +1339,6 @@ public function render_logging_field() {
     public static function get_events() {
         return get_option(self::EVENTS_OPTION, array());
     }
-
-    public static function clear_events() {
-        update_option(self::EVENTS_OPTION, array());
-    }
-}
 
 add_action('woocommerce_loaded', 'm4w_woo_bank_sync_bootstrap');
 
