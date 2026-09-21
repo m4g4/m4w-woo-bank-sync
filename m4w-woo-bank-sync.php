@@ -1198,8 +1198,6 @@ public function render_logging_field() {
         }
 
         update_option(self::LOG_OPTION, $logs);
-
-        error_log('FIO Sync: ' . $message);
     }
 
     public static function get_log() {
