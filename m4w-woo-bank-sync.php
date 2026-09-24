@@ -2,7 +2,7 @@
 /*
 Plugin Name: M4W Bank Sync
 Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
-Version: 1.1.1
+Version: 1.2.0
 Author: m4g4
 License: MIT
 Text Domain: m4w-bank-sync
@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('M4W_BANK_SYNC_VERSION', '1.1.1');
+define('M4W_BANK_SYNC_VERSION', '1.2.0');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -31,6 +31,7 @@ class M4W_Woo_Bank_Transaction_Sync {
     const OPTION_EMAIL_EVENTS = 'm4w_bank_sync_email_events';
     const OPTION_EMAILED_EVENTS = 'm4w_bank_sync_emailed_events';
     const API_URL         = 'https://fioapi.fio.cz/v1/rest/periods';
+    const FILTER_HANDLE_TRANSACTION = 'm4w_bank_sync_handle_transaction';
 
     const SCHEDULE_TWICE_DAILY  = 'twice_daily';
     const SCHEDULE_HOURLY       = 'hourly';
@@ -92,7 +93,7 @@ class M4W_Woo_Bank_Transaction_Sync {
             return;
         }
 
-        if (!$this->has_on_hold_orders()) {
+        if (!$this->should_cron_be_active()) {
             wp_clear_scheduled_hook(self::CRON_HOOK);
             return;
         }
@@ -144,7 +145,7 @@ class M4W_Woo_Bank_Transaction_Sync {
             return;
         }
 
-        if (!$this->has_on_hold_orders()) {
+        if (!$this->should_cron_be_active()) {
             return;
         }
 
@@ -272,6 +273,9 @@ class M4W_Woo_Bank_Transaction_Sync {
                 .m4w-bank-sync-events-table .event-type-matched {
                     background: #46b450;
                 }
+                .m4w-bank-sync-events-table .event-type-duplicate_payment {
+                    background: #826eb4;
+                }
                 </style>
                 <table class="widefat striped m4w-bank-sync-events-table">
                     <thead>
@@ -294,6 +298,8 @@ class M4W_Woo_Bank_Transaction_Sync {
                                 $type_label = __('Nepárovaná platba', 'bank-sync');
                             } elseif ($event['type'] === 'matched') {
                                 $type_label = __('Úspešne spárované', 'bank-sync');
+                            } elseif ($event['type'] === 'duplicate_payment') {
+                                $type_label = __('Duplicitná platba', 'bank-sync');
                             } else {
                                 $type_label = esc_html($event['type']);
                             }
@@ -616,7 +622,7 @@ public function render_logging_field() {
             return $clean;
         }
 
-        $allowed = array('wrong_amount', 'unmatched_payment', 'matched');
+        $allowed = array('wrong_amount', 'unmatched_payment', 'matched', 'duplicate_payment');
 
         $enabled = array();
         foreach ((array) ($input['enabled'] ?? array()) as $key) {
@@ -814,13 +820,13 @@ public function render_logging_field() {
             return;
         }
 
-        $on_hold_orders = $this->get_on_hold_order_ids();
-
-        if (empty($on_hold_orders)) {
-            $this->log(__('No on-hold orders found. Stopping FIO bank transaction sync schedule.', 'bank-sync'));
+        if (!$this->should_cron_be_active()) {
+            $this->log(__('No on-hold orders or transaction handler found. Stopping FIO bank transaction sync schedule.', 'bank-sync'));
             wp_clear_scheduled_hook(self::CRON_HOOK);
             return;
         }
+
+        $on_hold_orders = $this->get_on_hold_order_ids();
 
         $this->log(__('Starting FIO bank transaction sync...', 'bank-sync'));
 
@@ -862,8 +868,7 @@ public function render_logging_field() {
                 continue;
             }
 
-            $processed = $this->process_on_hold_orders($transactions, $on_hold_orders);
-            $this->detect_unmatched_payments($transactions, $on_hold_orders);
+            $processed = $this->process_transactions($transactions, $on_hold_orders);
             $processed_total += $processed;
 
             $summary['tx_count'] = count($transactions);
@@ -876,8 +881,8 @@ public function render_logging_field() {
         update_option('m4w_bank_sync_last_run', current_time('mysql'));
         $this->log(sprintf(__('Sync completed. Total orders processed: %d', 'bank-sync'), $processed_total));
 
-        if (!$this->has_on_hold_orders()) {
-            $this->log(__('No on-hold orders remain. Stopping FIO bank transaction sync schedule.', 'bank-sync'));
+        if (!$this->should_cron_be_active()) {
+            $this->log(__('Stopping FIO bank transaction sync schedule.', 'bank-sync'));
             wp_clear_scheduled_hook(self::CRON_HOOK);
         }
     }
@@ -963,7 +968,15 @@ public function render_logging_field() {
         return !empty($this->get_on_hold_order_ids(1));
     }
 
-    protected function process_on_hold_orders($transactions, $orders = null) {
+    protected function should_cron_be_active() {
+        if ($this->has_on_hold_orders()) {
+            return true;
+        }
+
+        return (bool) has_filter(self::FILTER_HANDLE_TRANSACTION);
+    }
+
+    protected function process_transactions($transactions, $orders = null) {
         $is_testing = get_option(self::OPTION_TESTING, 0);
 
         if ($is_testing) {
@@ -975,62 +988,45 @@ public function render_logging_field() {
         }
 
         if (empty($orders)) {
-            return 0;
+            $orders = array();
+        }
+
+        $handled_by_filter = array();
+        foreach ($transactions as $idx => $tx) {
+            $handled_by_filter[$idx] = $this->is_transaction_handled_by_filter($tx, $orders);
         }
 
         $processed = 0;
         $logged_wrong_amount = array();
+        $logged_duplicate = array();
+        $matched_vs = array();
+        $order_cache = array();
 
         foreach ($orders as $order_id) {
-            $order = wc_get_order($order_id);
+            $order = $this->get_order_from_cache($order_id, $order_cache);
 
-            if (!$order) {
-                continue;
-            }
-
-            if (!$order->has_status('on-hold')) {
+            if (!$order || !$order->has_status('on-hold')) {
                 continue;
             }
 
             $order_total = $order->get_total();
-            $vs = $order->get_meta('_order_variable_symbol') ?: (string) $order->get_id();
+            $vs = $order->get_meta('_order_variable_symbol') ?: (string) $order_id;
 
-            foreach ($transactions as $tx) {
+            foreach ($transactions as $idx => $tx) {
+                if (!empty($handled_by_filter[$idx])) {
+                    continue;
+                }
+
                 $tx_vs = $tx['vs'] ?? '';
                 $tx_amount = $tx['amount'] ?? 0;
 
                 if ($tx_vs === $vs && $tx_amount >= $order_total) {
-                    if ($is_testing) {
-                        $this->log(sprintf(
-                            __('TEST: Order #%d by sa zmenil na "processing". VS: %s, Amount: %s', 'bank-sync'),
-                            $order_id,
-                            $vs,
-                            number_format($tx_amount, 2, ',', ' ')
-                        ));
-                    } else {
-                        $order->update_status('processing', sprintf(
-                            __('Paid via FIO bank sync. VS: %s, Amount: %s', 'bank-sync'),
-                            $vs,
-                            number_format($tx_amount, 2, ',', ' ')
-                        ));
-                        $this->log(sprintf(
-                            __('Order #%d: zmenený na "processing". VS: %s, Amount: %s', 'bank-sync'),
-                            $order_id,
-                            $vs,
-                            number_format($tx_amount, 2, ',', ' ')
-                        ));
-                    }
-                    $this->log_event('matched', sprintf(
-                        __('Platba pre objednávku #%d bola úspešne spárovaná. VS: %s, Suma: %s', 'bank-sync'),
-                        $order_id,
-                        $vs,
-                        number_format($tx_amount, 2, ',', ' ')
-                    ), array(
-                        'tx_amount' => $tx_amount,
-                        'tx_vs'     => $vs,
-                        'order_id'  => $order_id,
-                        'expected'  => number_format($order_total, 2, ',', ' '),
-                    ));
+                    $this->mark_order_as_processing($order, $tx_amount);
+                    $matched_vs[$vs][] = array(
+                        'order_id' => $order_id,
+                        'tx_idx'   => $idx,
+                        'total'    => $order_total,
+                    );
                     $processed++;
                     break;
                 }
@@ -1038,18 +1034,7 @@ public function render_logging_field() {
                 $wrong_key = $tx_vs . '|' . $tx_amount;
                 if ($tx_vs === $vs && $tx_amount != $order_total && !isset($logged_wrong_amount[$wrong_key])) {
                     $logged_wrong_amount[$wrong_key] = true;
-                    $this->log_event('wrong_amount', sprintf(
-                        __('VS %s: zaplatená suma %s sa nezhoduje s požadovanou sumou %s pre objednávku #%d', 'bank-sync'),
-                        $vs,
-                        number_format($tx_amount, 2, ',', ' '),
-                        number_format($order_total, 2, ',', ' '),
-                        $order_id
-                    ), array(
-                        'tx_amount' => $tx_amount,
-                        'tx_vs'     => $tx_vs,
-                        'order_id'  => $order_id,
-                        'expected'  => number_format($order_total, 2, ',', ' '),
-                    ));
+                    $this->log_wrong_amount($order_id, $vs, $tx_amount, $order_total);
                 }
             }
         }
@@ -1058,48 +1043,38 @@ public function render_logging_field() {
             $this->log(sprintf(__('Testovací režim: Celkom by sa spracovalo %d objednávok.', 'bank-sync'), $processed));
         }
 
-        return $processed;
-    }
-
-    protected function detect_unmatched_payments($transactions, $orders = null) {
-        if ($orders === null) {
-            $orders = $this->get_on_hold_order_ids();
-        }
-
-        if (empty($orders)) {
-            return;
-        }
-
         $order_vs_map = array();
         $order_totals = array();
 
         foreach ($orders as $order_id) {
-            $order = wc_get_order($order_id);
+            $order = $this->get_order_from_cache($order_id, $order_cache);
 
             if (!$order || !$order->has_status('on-hold')) {
                 continue;
             }
 
-            $order_total = $order->get_total();
-            $vs = $order->get_meta('_order_variable_symbol') ?: (string) $order->get_id();
-
-            $order_vs_map[$vs] = $order_id;
+            $order_vs_map[$order->get_meta('_order_variable_symbol') ?: (string) $order_id] = $order_id;
             $order_totals[] = array(
                 'order_id' => $order_id,
-                'total'    => $order_total,
-                'vs'       => $vs,
+                'total'    => $order->get_total(),
             );
         }
 
         $logged_unmatched = array();
 
-        foreach ($transactions as $tx) {
+        foreach ($transactions as $idx => $tx) {
+            if (!empty($handled_by_filter[$idx])) {
+                continue;
+            }
+
             $tx_vs = $tx['vs'] ?? '';
             $tx_amount = $tx['amount'] ?? 0;
 
-            $vs_matches = !empty($tx_vs) && isset($order_vs_map[$tx_vs]);
+            if ($this->is_duplicate_payment($tx_vs, $tx_amount, $idx, $matched_vs, $logged_duplicate)) {
+                continue;
+            }
 
-            if ($vs_matches) {
+            if (!empty($tx_vs) && isset($order_vs_map[$tx_vs])) {
                 continue;
             }
 
@@ -1111,25 +1086,144 @@ public function render_logging_field() {
             foreach ($order_totals as $ot) {
                 if ($tx_amount == $ot['total']) {
                     $logged_unmatched[$tx_key] = true;
-
-                    $vs_label = !empty($tx_vs) ? $tx_vs : __(' prázdny', 'bank-sync');
-                    $this->log_event('unmatched_payment', sprintf(
-                        __('Platba %s (VS: %s) zodpovedá sume objednávky #%d (%s), ale VS sa nezhoduje', 'bank-sync'),
-                        number_format($tx_amount, 2, ',', ' '),
-                        $vs_label,
-                        $ot['order_id'],
-                        number_format($ot['total'], 2, ',', ' ')
-                    ), array(
-                        'tx_amount' => $tx_amount,
-                        'tx_vs'     => $tx_vs,
-                        'order_id'  => null,
-                        'expected'  => number_format($ot['total'], 2, ',', ' '),
-                    ));
+                    $this->log_unmatched_payment($tx_vs, $tx_amount, $ot['order_id'], $ot['total']);
 
                     break;
                 }
             }
         }
+
+        return $processed;
+    }
+
+    private function is_duplicate_payment($tx_vs, $tx_amount, $tx_idx, $matched_vs, &$logged_duplicate) {
+        if (empty($tx_vs) || empty($matched_vs[$tx_vs])) {
+            return false;
+        }
+
+        if (in_array($tx_idx, array_column($matched_vs[$tx_vs], 'tx_idx'), true)) {
+            return false;
+        }
+
+        $dup_key = $tx_vs . '|' . $tx_amount;
+        if (isset($logged_duplicate[$dup_key])) {
+            return true;
+        }
+
+        $logged_duplicate[$dup_key] = true;
+        $entry = $matched_vs[$tx_vs][0];
+
+        $this->log_duplicate_payment($entry['order_id'], $tx_vs, $tx_amount, $entry['total']);
+
+        return true;
+    }
+
+    private function mark_order_as_processing($order, $amount) {
+        $is_testing = get_option(self::OPTION_TESTING, 0);
+
+        $order_id = $order->get_id();
+        $order_total = $order->get_total();
+        $vs = $order->get_meta('_order_variable_symbol') ?: (string) $order_id;
+        $amount_label = number_format($amount, 2, ',', ' ');
+
+        if ($is_testing) {
+            $this->log(sprintf(
+                __('TEST: Order #%d by sa zmenil na "processing". VS: %s, Amount: %s', 'bank-sync'),
+                $order_id,
+                $vs,
+                $amount_label
+            ));
+        } else {
+            $order->update_status('processing', sprintf(
+                __('Paid via FIO bank sync. VS: %s, Amount: %s', 'bank-sync'),
+                $vs,
+                $amount_label
+            ));
+            $this->log(sprintf(
+                __('Order #%d: zmenený na "processing". VS: %s, Amount: %s', 'bank-sync'),
+                $order_id,
+                $vs,
+                $amount_label
+            ));
+        }
+
+        $this->log_matched_event($order_id, $vs, $amount, $order_total);
+    }
+
+    private function log_wrong_amount($order_id, $vs, $tx_amount, $order_total) {
+        $this->log_event('wrong_amount', sprintf(
+            __('VS %s: zaplatená suma %s sa nezhoduje s požadovanou sumou %s pre objednávku #%d', 'bank-sync'),
+            $vs,
+            number_format($tx_amount, 2, ',', ' '),
+            number_format($order_total, 2, ',', ' '),
+            $order_id
+        ), array(
+            'tx_amount' => $tx_amount,
+            'tx_vs'     => $vs,
+            'order_id'  => $order_id,
+            'expected'  => number_format($order_total, 2, ',', ' '),
+        ));
+    }
+
+    private function log_matched_event($order_id, $vs, $amount, $order_total) {
+        $this->log_event('matched', sprintf(
+            __('Platba pre objednávku #%d bola úspešne spárovaná. VS: %s, Suma: %s', 'bank-sync'),
+            $order_id,
+            $vs,
+            number_format($amount, 2, ',', ' ')
+        ), array(
+            'tx_amount' => $amount,
+            'tx_vs'     => $vs,
+            'order_id'  => $order_id,
+            'expected'  => number_format($order_total, 2, ',', ' '),
+        ));
+    }
+
+    private function log_unmatched_payment($tx_vs, $tx_amount, $order_id, $order_total) {
+        $vs_label = !empty($tx_vs) ? $tx_vs : __(' prázdny', 'bank-sync');
+
+        $this->log_event('unmatched_payment', sprintf(
+            __('Platba %s (VS: %s) zodpovedá sume objednávky #%d (%s), ale VS sa nezhoduje', 'bank-sync'),
+            number_format($tx_amount, 2, ',', ' '),
+            $vs_label,
+            $order_id,
+            number_format($order_total, 2, ',', ' ')
+        ), array(
+            'tx_amount' => $tx_amount,
+            'tx_vs'     => $tx_vs,
+            'order_id'  => null,
+            'expected'  => number_format($order_total, 2, ',', ' '),
+        ));
+    }
+
+    private function log_duplicate_payment($order_id, $tx_vs, $tx_amount, $order_total) {
+        $this->log_event('duplicate_payment', sprintf(
+            __('Duplicitná platba pre objednávku #%d. VS: %s, Suma: %s — platba pre toto VS už bola spárovaná.', 'bank-sync'),
+            $order_id,
+            $tx_vs,
+            number_format($tx_amount, 2, ',', ' ')
+        ), array(
+            'tx_amount' => $tx_amount,
+            'tx_vs'     => $tx_vs,
+            'order_id'  => $order_id,
+            'expected'  => number_format($order_total, 2, ',', ' '),
+        ));
+    }
+
+    protected function is_transaction_handled_by_filter($tx, $orders) {
+        if (!has_filter(self::FILTER_HANDLE_TRANSACTION)) {
+            return false;
+        }
+
+        return (bool) apply_filters(self::FILTER_HANDLE_TRANSACTION, false, $tx, $orders, $this);
+    }
+
+    protected function get_order_from_cache($order_id, &$order_cache) {
+        if (!array_key_exists($order_id, $order_cache)) {
+            $order_cache[$order_id] = wc_get_order($order_id);
+        }
+
+        return $order_cache[$order_id];
     }
 
     private function format_accounts_summary($accounts) {
@@ -1330,6 +1424,11 @@ public function render_logging_field() {
                 'label'   => __('Úspešne spárované', 'bank-sync'),
                 'subject' => __('[%site%] FIO Bank Sync: Úspešne spárované', 'bank-sync'),
                 'body'    => __("Čas: %time%\nTyp: Úspešne spárované\nSpráva: %message%\nObjednávka: %order%\nVS: %vs%\nSuma: %amount%\n\nTáto správa bola odoslaná automaticky systémom M4W Bank Sync.", 'bank-sync'),
+            ),
+            'duplicate_payment' => array(
+                'label'   => __('Duplicitná platba', 'bank-sync'),
+                'subject' => __('[%site%] FIO Bank Sync: Duplicitná platba', 'bank-sync'),
+                'body'    => __("Čas: %time%\nTyp: Duplicitná platba\nSpráva: %message%\nObjednávka: %order%\nVS: %vs%\nSuma: %amount%\n\nTáto správa bola odoslaná automaticky systémom M4W Bank Sync.", 'bank-sync'),
             ),
         );
     }

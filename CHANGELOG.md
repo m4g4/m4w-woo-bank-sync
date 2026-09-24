@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.1.1
+## 1.2.0
+- Added `m4w_bank_sync_handle_transaction` filter, fired per transaction. The callback does whatever it needs with the transaction itself and only returns `true` if it handled it; the plugin then skips the transaction. If the filter returns falsy, the plugin falls back to its default VS matching.
+- Cron schedule is active while there is at least one on-hold order OR a `m4w_bank_sync_handle_transaction` callback is registered, so custom transaction handling can run even without on-hold orders.
+- Unmatched-payment detection preserved as the original second pass inside `process_transactions` (matching and unmatched detection each run over the transactions exactly as before; the separate `detect_unmatched_payments` method was folded in).
+- Added `duplicate_payment` event: when a second payment with a VS that already matched an order arrives, it is logged as a duplicate instead of being silently ignored; it no longer produces a misleading `unmatched_payment` entry either. Email notification for this event type can be enabled in settings.
 - Deduplicate email notifications — same error now sent only once
 - Deduplicate event log — same event no longer shown multiple times in admin table
 - Remove "Vymazať udalosti" button (events auto-managed with 100-item cap)
