@@ -2,7 +2,7 @@
 /*
 Plugin Name: M4W Bank Sync
 Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
-Version: 1.2.0
+Version: 1.3.0
 Author: m4g4
 License: MIT
 Text Domain: m4w-bank-sync
@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('M4W_BANK_SYNC_VERSION', '1.2.0');
+define('M4W_BANK_SYNC_VERSION', '1.3.0');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -24,6 +24,9 @@ class M4W_Woo_Bank_Transaction_Sync {
     const OPTION_LOGGING   = 'm4w_bank_sync_enable_logging';
     const OPTION_TESTING = 'm4w_bank_sync_testing_mode';
     const OPTION_SCHEDULE = 'm4w_bank_sync_schedule';
+    const OPTION_LOOK_BACK_DAYS = 'm4w_bank_sync_look_back_days';
+    const DEFAULT_LOOK_BACK_DAYS = 7;
+    const LOOK_BACK_DAYS_MAX = 3650;
     const CRON_HOOK       = 'm4w_bank_transaction_sync_cron';
     const LOG_OPTION      = 'm4w_bank_sync_log';
     const EVENTS_OPTION   = 'm4w_bank_sync_events';
@@ -32,6 +35,19 @@ class M4W_Woo_Bank_Transaction_Sync {
     const OPTION_EMAILED_EVENTS = 'm4w_bank_sync_emailed_events';
     const API_URL         = 'https://fioapi.fio.cz/v1/rest/periods';
     const FILTER_HANDLE_TRANSACTION = 'm4w_bank_sync_handle_transaction';
+
+    /*
+     * Fio XML transaction columns: https://www.fio.cz/docs/cz/API_Bankovnictvi.pdf
+     */
+    private static $tr_key = array(
+        'id'           => 'column_22',
+        'date'         => 'column_0',
+        'amount'       => 'column_1',
+        'currency'     => 'column_14',
+        'account'      => 'column_2',
+        'account_name' => 'column_10',
+        'vs'           => 'column_5',
+    );
 
     const SCHEDULE_TWICE_DAILY  = 'twice_daily';
     const SCHEDULE_HOURLY       = 'hourly';
@@ -364,6 +380,15 @@ class M4W_Woo_Bank_Transaction_Sync {
         );
         register_setting(
             self::OPTION_GROUP,
+            self::OPTION_LOOK_BACK_DAYS,
+            array(
+                'type' => 'integer',
+                'sanitize_callback' => array($this, 'sanitize_look_back_days'),
+                'default' => self::DEFAULT_LOOK_BACK_DAYS,
+            )
+        );
+        register_setting(
+            self::OPTION_GROUP,
             self::OPTION_ERROR_EMAIL,
             array('sanitize_callback' => 'sanitize_email', 'default' => '')
         );
@@ -416,6 +441,14 @@ class M4W_Woo_Bank_Transaction_Sync {
             self::OPTION_TESTING,
             __('Testovací režim', 'bank-sync'),
             array($this, 'render_testing_field'),
+            $this->SETTINGS_PAGE,
+            'm4w_bank_sync_section'
+        );
+
+        add_settings_field(
+            self::OPTION_LOOK_BACK_DAYS,
+            __('História skenovania (dní)', 'bank-sync'),
+            array($this, 'render_look_back_days_field'),
             $this->SETTINGS_PAGE,
             'm4w_bank_sync_section'
         );
@@ -530,6 +563,31 @@ public function render_logging_field() {
         </label>
         <p class="description">
             <?php _e('V testovacom režime sa nevykonávajú žiadne zmeny objednávok.', 'bank-sync'); ?>
+        </p>
+        <?php
+    }
+
+    public function sanitize_look_back_days($value) {
+        $days = absint($value);
+        if ($days < 1) {
+            $days = self::DEFAULT_LOOK_BACK_DAYS;
+        }
+        return min($days, self::LOOK_BACK_DAYS_MAX);
+    }
+
+    public function render_look_back_days_field() {
+        $days = absint(get_option(self::OPTION_LOOK_BACK_DAYS, self::DEFAULT_LOOK_BACK_DAYS));
+        ?>
+        <input type="number"
+               name="<?php echo esc_attr(self::OPTION_LOOK_BACK_DAYS); ?>"
+               value="<?php echo esc_attr($days); ?>"
+               min="1"
+               max="<?php echo esc_attr(self::LOOK_BACK_DAYS_MAX); ?>"
+               step="1"
+               class="small-text"
+        />
+        <p class="description">
+            <?php _e('Koľko dní do minulosti má synchronizácia prehľadávať bankový účet. Predvolené: 7.', 'bank-sync'); ?>
         </p>
         <?php
     }
@@ -833,13 +891,18 @@ public function render_logging_field() {
         $tokens = get_option(self::OPTION_TOKENS, array());
         $processed_total = 0;
 
+        $look_back_days = absint(get_option(self::OPTION_LOOK_BACK_DAYS, self::DEFAULT_LOOK_BACK_DAYS));
+        if ($look_back_days < 1) {
+            $look_back_days = self::DEFAULT_LOOK_BACK_DAYS;
+        }
+        $look_back_date = date('Y-m-d', strtotime('-' . $look_back_days . ' days'));
+
         $last_run = get_option('m4w_bank_sync_last_run', false);
         if ($last_run) {
             $last_run_date = date('Y-m-d', strtotime($last_run));
-            $seven_days_ago = date('Y-m-d', strtotime('-7 days'));
-            $date_from = ($last_run_date > $seven_days_ago) ? $seven_days_ago : $last_run_date;
+            $date_from = ($last_run_date > $look_back_date) ? $look_back_date : $last_run_date;
         } else {
-            $date_from = date('Y-m-d', strtotime('-7 days'));
+            $date_from = $look_back_date;
         }
 
         $this->log(sprintf(__('Fetching from %s', 'bank-sync'), $date_from));
@@ -942,18 +1005,72 @@ public function render_logging_field() {
                 $column_data[$name] = (string) $column;
             }
 
-            $amount = isset($column_data['column_1']) ? floatval(str_replace(',', '.', $column_data['column_1'])) : 0;
-            $vs = isset($column_data['column_5']) ? trim($column_data['column_5']) : '';
+            $required_values = array();
+            foreach (array('amount', 'account', 'date', 'id') as $field) {
+                $required_values[$field] = $this->transaction_column_value($column_data, $field);
+
+                if ($required_values[$field] === '') {
+                    $this->log(sprintf(
+                        __('FATAL: FIO transaction is missing required field %1$s (%2$s); transaction skipped.', 'bank-sync'),
+                        $field,
+                        self::$tr_key[$field]
+                    ));
+                    continue 2;
+                }
+            }
+
+            $normalized_amount = str_replace(',', '.', $required_values['amount']);
+            if (!is_numeric($normalized_amount)) {
+                $this->log(sprintf(
+                    __('FATAL: FIO transaction has an invalid amount "%s"; transaction skipped.', 'bank-sync'),
+                    $required_values['amount']
+                ));
+                continue;
+            }
+
+            $amount = (float) $normalized_amount;
+            $vs = $this->transaction_column_value($column_data, 'vs');
+            $account = $required_values['account'];
 
             if ($amount > 0 && !empty($vs)) {
                 $transactions[] = array(
-                    'amount' => $amount,
-                    'vs'    => $vs,
+                    'amount'       => $amount,
+                    'vs'           => $vs,
+                    'account'      => $account,
+                    'account_name' => $this->transaction_column_value($column_data, 'account_name'),
+                    'iban'         => self::extract_iban($account),
+                    'date'         => $required_values['date'],
+                    'id'           => $required_values['id'],
                 );
             }
         }
 
         return $transactions;
+    }
+
+    private function transaction_column_value($column_data, $field) {
+        if (!isset(self::$tr_key[$field])) {
+            return '';
+        }
+
+        $column = self::$tr_key[$field];
+
+        return isset($column_data[$column]) ? trim($column_data[$column]) : '';
+    }
+
+    public static function extract_iban($account) {
+        if (!is_string($account) || trim($account) === '') {
+            return '';
+        }
+
+        foreach (preg_split('/[\s\/\-]+/', $account) as $token) {
+            $token = strtoupper(trim($token));
+            if (preg_match('/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/', $token)) {
+                return $token;
+            }
+        }
+
+        return '';
     }
 
     protected function get_on_hold_order_ids($limit = -1) {
@@ -1267,7 +1384,7 @@ public function render_logging_field() {
         return strpos((string) $value, 'fioenc:') === 0;
     }
 
-    protected function log($message) {
+    public function log($message) {
         if (!get_option(self::OPTION_LOGGING, 1)) {
             return;
         }

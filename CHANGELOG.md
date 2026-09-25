@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.0
+- Added "História skenovania (dní)" setting: how many days into the past the sync scans the bank account. Default 7 days, configurable as an integer between 1 and 3650.
+
 ## 1.2.0
 - Added `m4w_bank_sync_handle_transaction` filter, fired per transaction. The callback does whatever it needs with the transaction itself and only returns `true` if it handled it; the plugin then skips the transaction. If the filter returns falsy, the plugin falls back to its default VS matching.
 - Cron schedule is active while there is at least one on-hold order OR a `m4w_bank_sync_handle_transaction` callback is registered, so custom transaction handling can run even without on-hold orders.
