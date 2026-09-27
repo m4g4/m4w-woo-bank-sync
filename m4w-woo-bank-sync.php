@@ -2,7 +2,7 @@
 /*
 Plugin Name: M4W Bank Sync
 Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
-Version: 1.3.1
+Version: 1.3.2
 Author: m4g4
 License: MIT
 Text Domain: m4w-bank-sync
@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('M4W_BANK_SYNC_VERSION', '1.3.1');
+define('M4W_BANK_SYNC_VERSION', '1.3.2');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -1037,8 +1037,10 @@ public function render_logging_field() {
                 $column_data[$name] = (string) $column;
             }
 
+            // Only the columns the FIO schema marks as mandatory, and the ones matching
+            // cannot work without: column_1 amount, column_0 date, column_22 movement ID.
             $required_values = array();
-            foreach (array('amount', 'account', 'date', 'id') as $field) {
+            foreach (array('amount', 'date', 'id') as $field) {
                 $required_values[$field] = $this->transaction_column_value($column_data, $field);
 
                 if ($required_values[$field] === '') {
@@ -1062,7 +1064,10 @@ public function render_logging_field() {
 
             $amount = (float) $normalized_amount;
             $vs = $this->transaction_column_value($column_data, 'vs');
-            $account = $required_values['account'];
+            // Counterparty account: optional in the FIO schema and not used for matching.
+            // Cash deposits and withdrawals leave it empty, so requiring it would discard
+            // real payments that carry a usable VS.
+            $account = $this->transaction_column_value($column_data, 'account');
 
             if ($amount > 0 && !empty($vs)) {
                 $transactions[] = array(
