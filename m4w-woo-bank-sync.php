@@ -1037,11 +1037,9 @@ public function render_logging_field() {
                 $column_data[$name] = (string) $column;
             }
 
-            $required_values = array('own_account' => $own_account);
-            foreach (array('own_account', 'amount', 'account', 'date', 'id') as $field) {
-                if ($field !== 'own_account') {
-                    $required_values[$field] = $this->transaction_column_value($column_data, $field);
-                }
+            $required_values = array();
+            foreach (array('amount', 'account', 'date', 'id') as $field) {
+                $required_values[$field] = $this->transaction_column_value($column_data, $field);
 
                 if ($required_values[$field] === '') {
                     $this->log(sprintf(
