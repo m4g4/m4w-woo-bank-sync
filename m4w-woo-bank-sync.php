@@ -40,8 +40,11 @@ class M4W_Woo_Bank_Transaction_Sync {
 
     /*
      * Fio XML transaction columns: https://www.fio.cz/docs/cz/API_Bankovnictvi.pdf
-     * 'own_account' is not a per-transaction column; it is the <Account><accountId>
-     * element of the response, and is still a required field.
+     * Response schema: https://www.fio.cz/xsd/IBSchema.xsd
+     *
+     * The document is <AccountStatement> containing <Info> and <TransactionList>. There is no
+     * <Account> element: 'own_account' is not a per-transaction column, it is the
+     * <Info><accountId> element of the response, and is still a required field.
      */
     private static $tr_key = array(
         'id'           => 'column_22',
@@ -51,7 +54,7 @@ class M4W_Woo_Bank_Transaction_Sync {
         'account'      => 'column_2',
         'account_name' => 'column_10',
         'vs'           => 'column_5',
-        'own_account'  => 'Account/accountId',
+        'own_account'  => 'Info/accountId',
     );
 
     const SCHEDULE_TWICE_DAILY  = 'twice_daily';
@@ -1008,7 +1011,20 @@ public function render_logging_field() {
             return array();
         }
 
-        $own_account = isset($xml->Account->accountId) ? trim((string) $xml->Account->accountId) : '';
+        // <Info> holds the account the whole statement belongs to. Validated once for the
+        // document: it is not a per-transaction field, so checking it inside the loop would
+        // repeat the same error once per transaction.
+        $own_account = isset($xml->Info->accountId) ? trim((string) $xml->Info->accountId) : '';
+
+        if ($own_account === '') {
+            $this->log(sprintf(
+                __('FATAL: FIO response is missing required field %1$s (%2$s); no transactions processed.', 'bank-sync'),
+                'own_account',
+                self::$tr_key['own_account']
+            ));
+
+            return array();
+        }
 
         $transactions = array();
 
