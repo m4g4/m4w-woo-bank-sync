@@ -1,5 +1,14 @@
 # Changelog
 
+## ≈
+- Notifications and the event log are now deduplicated per bank transaction instead of per message content: each event type is tracked under your own account plus the FIO transaction ID, so two real payments of the same amount for the same VS are reported separately while the same payment is never reported twice. Tracking is per FIO account, so equal transaction IDs on different accounts stay independent.
+- An unmatched payment is now reported when the matching total belongs to an order created on the same day as the payment or an earlier day. FIO exposes a booking date with no time of day, so a same-day order cannot be ordered against the payment; treating same-day as "paid after ordering" avoids missing a real payment. Only an order created on a strictly later day is discarded as a coincidence. No new setting is introduced.
+- The plugin now requires `<Account><accountId>` in the FIO response and skips the transaction with an error when it is missing or empty, so notifications are always scoped to the account being synced.
+- Unmatched payment events now carry the matched order ID, so the "Objednávka" column and the `%order%` email placeholder are populated instead of showing "-".
+- A payment that was already matched is no longer reported again as an unmatched payment just because an unrelated order happens to have the same total.
+- Retry the notification email for an event that is already in the log but whose previous send failed, for every notifiable event type.
+- The superseded `m4w_bank_sync_emailed_events` list is still honoured after the update: it is checked when deciding whether to send a notification, for as long as FIO can still return the transactions it describes — that is, for the "História skenovania (dní)" window. Widening that setting extends the window, and the list is deleted on the first admin page load after the whole window has elapsed. A legacy entry stands for one notification that was already sent, so it suppresses exactly one event and is then removed; the transaction is recorded in the new map straight away, so a later payment that happens to match the same VS and amount is still reported.
+
 ## 1.3.0
 - Added "História skenovania (dní)" setting: how many days into the past the sync scans the bank account. Default 7 days, configurable as an integer between 1 and 3650.
 

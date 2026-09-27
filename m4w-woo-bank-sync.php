@@ -2,7 +2,7 @@
 /*
 Plugin Name: M4W Bank Sync
 Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
-Version: 1.3.0
+Version: 1.3.1
 Author: m4g4
 License: MIT
 Text Domain: m4w-bank-sync
@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('M4W_BANK_SYNC_VERSION', '1.3.0');
+define('M4W_BANK_SYNC_VERSION', '1.3.1');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -32,12 +32,16 @@ class M4W_Woo_Bank_Transaction_Sync {
     const EVENTS_OPTION   = 'm4w_bank_sync_events';
     const OPTION_ERROR_EMAIL = 'm4w_bank_sync_error_email';
     const OPTION_EMAIL_EVENTS = 'm4w_bank_sync_email_events';
-    const OPTION_EMAILED_EVENTS = 'm4w_bank_sync_emailed_events';
+    const OPTION_EMAILED_TRANSACTION_EVENTS = 'm4w_bank_sync_emailed_transaction_events';
+    const DEPRECATED_OPTION_EMAILED_EVENTS = 'm4w_bank_sync_emailed_events';
+    const OPTION_EMAILED_EVENTS_DEPRECATION = 'm4w_bank_sync_emailed_events_deprecation';
     const API_URL         = 'https://fioapi.fio.cz/v1/rest/periods';
     const FILTER_HANDLE_TRANSACTION = 'm4w_bank_sync_handle_transaction';
 
     /*
      * Fio XML transaction columns: https://www.fio.cz/docs/cz/API_Bankovnictvi.pdf
+     * 'own_account' is not a per-transaction column; it is the <Account><accountId>
+     * element of the response, and is still a required field.
      */
     private static $tr_key = array(
         'id'           => 'column_22',
@@ -47,6 +51,7 @@ class M4W_Woo_Bank_Transaction_Sync {
         'account'      => 'column_2',
         'account_name' => 'column_10',
         'vs'           => 'column_5',
+        'own_account'  => 'Account/accountId',
     );
 
     const SCHEDULE_TWICE_DAILY  = 'twice_daily';
@@ -353,6 +358,8 @@ class M4W_Woo_Bank_Transaction_Sync {
     }
 
     public function register_settings() {
+        $this->maybe_retire_deprecated_emailed_events();
+
         register_setting(
             self::OPTION_GROUP,
             self::OPTION_ENABLED,
@@ -572,6 +579,16 @@ public function render_logging_field() {
         if ($days < 1) {
             $days = self::DEFAULT_LOOK_BACK_DAYS;
         }
+        return min($days, self::LOOK_BACK_DAYS_MAX);
+    }
+
+    private function get_look_back_days() {
+        $days = absint(get_option(self::OPTION_LOOK_BACK_DAYS, self::DEFAULT_LOOK_BACK_DAYS));
+
+        if ($days < 1) {
+            $days = self::DEFAULT_LOOK_BACK_DAYS;
+        }
+
         return min($days, self::LOOK_BACK_DAYS_MAX);
     }
 
@@ -891,10 +908,7 @@ public function render_logging_field() {
         $tokens = get_option(self::OPTION_TOKENS, array());
         $processed_total = 0;
 
-        $look_back_days = absint(get_option(self::OPTION_LOOK_BACK_DAYS, self::DEFAULT_LOOK_BACK_DAYS));
-        if ($look_back_days < 1) {
-            $look_back_days = self::DEFAULT_LOOK_BACK_DAYS;
-        }
+        $look_back_days = $this->get_look_back_days();
         $look_back_date = date('Y-m-d', strtotime('-' . $look_back_days . ' days'));
 
         $last_run = get_option('m4w_bank_sync_last_run', false);
@@ -994,6 +1008,8 @@ public function render_logging_field() {
             return array();
         }
 
+        $own_account = isset($xml->Account->accountId) ? trim((string) $xml->Account->accountId) : '';
+
         $transactions = array();
 
         foreach ($xml->TransactionList->Transaction as $tx) {
@@ -1005,9 +1021,11 @@ public function render_logging_field() {
                 $column_data[$name] = (string) $column;
             }
 
-            $required_values = array();
-            foreach (array('amount', 'account', 'date', 'id') as $field) {
-                $required_values[$field] = $this->transaction_column_value($column_data, $field);
+            $required_values = array('own_account' => $own_account);
+            foreach (array('own_account', 'amount', 'account', 'date', 'id') as $field) {
+                if ($field !== 'own_account') {
+                    $required_values[$field] = $this->transaction_column_value($column_data, $field);
+                }
 
                 if ($required_values[$field] === '') {
                     $this->log(sprintf(
@@ -1037,6 +1055,7 @@ public function render_logging_field() {
                     'amount'       => $amount,
                     'vs'           => $vs,
                     'account'      => $account,
+                    'own_account'  => $own_account,
                     'account_name' => $this->transaction_column_value($column_data, 'account_name'),
                     'iban'         => self::extract_iban($account),
                     'date'         => $required_values['date'],
@@ -1136,9 +1155,11 @@ public function render_logging_field() {
 
                 $tx_vs = $tx['vs'] ?? '';
                 $tx_amount = $tx['amount'] ?? 0;
+                $tx_id = (string) $tx['id'];
+                $tx_own_account = (string) ($tx['own_account'] ?? '');
 
                 if ($tx_vs === $vs && $tx_amount >= $order_total) {
-                    $this->mark_order_as_processing($order, $tx_amount);
+                    $this->mark_order_as_processing($order, $tx_amount, $tx_own_account, $tx_id);
                     $matched_vs[$vs][] = array(
                         'order_id' => $order_id,
                         'tx_idx'   => $idx,
@@ -1148,10 +1169,13 @@ public function render_logging_field() {
                     break;
                 }
 
-                $wrong_key = $tx_vs . '|' . $tx_amount;
+                // Keyed by transaction, not by content: two real payments of the same amount
+                // against the same VS are two separate problems. log_event() still collapses
+                // the case where one transaction is judged against several orders.
+                $wrong_key = $this->transaction_event_key($tx_own_account, $tx_id);
                 if ($tx_vs === $vs && $tx_amount != $order_total && !isset($logged_wrong_amount[$wrong_key])) {
                     $logged_wrong_amount[$wrong_key] = true;
-                    $this->log_wrong_amount($order_id, $vs, $tx_amount, $order_total);
+                    $this->log_wrong_amount($tx_own_account, $tx_id, $order_id, $vs, $tx_amount, $order_total);
                 }
             }
         }
@@ -1166,14 +1190,25 @@ public function render_logging_field() {
         foreach ($orders as $order_id) {
             $order = $this->get_order_from_cache($order_id, $order_cache);
 
-            if (!$order || !$order->has_status('on-hold')) {
+            if (!$order) {
                 continue;
             }
 
+            // Every order in the batch owns its VS, even if an earlier transaction in
+            // this run has already moved it to processing. Otherwise that matched
+            // payment loses its VS here and falls through to the unmatched pass,
+            // where it can be blamed on an unrelated order that happens to have the
+            // same total.
             $order_vs_map[$order->get_meta('_order_variable_symbol') ?: (string) $order_id] = $order_id;
+
+            if (!$order->has_status('on-hold')) {
+                continue;
+            }
+
             $order_totals[] = array(
-                'order_id' => $order_id,
-                'total'    => $order->get_total(),
+                'order_id'    => $order_id,
+                'total'       => $order->get_total(),
+                'created_date' => $this->get_order_created_date($order),
             );
         }
 
@@ -1186,8 +1221,11 @@ public function render_logging_field() {
 
             $tx_vs = $tx['vs'] ?? '';
             $tx_amount = $tx['amount'] ?? 0;
+            $tx_date = $this->get_transaction_date($tx['date'] ?? '');
+            $tx_id = (string) $tx['id'];
+            $tx_own_account = (string) ($tx['own_account'] ?? '');
 
-            if ($this->is_duplicate_payment($tx_vs, $tx_amount, $idx, $matched_vs, $logged_duplicate)) {
+            if ($this->is_duplicate_payment($tx_own_account, $tx_id, $tx_vs, $tx_amount, $idx, $matched_vs, $logged_duplicate)) {
                 continue;
             }
 
@@ -1195,15 +1233,25 @@ public function render_logging_field() {
                 continue;
             }
 
-            $tx_key = $tx_vs . '|' . $tx_amount;
+            $tx_key = $this->transaction_event_key($tx_own_account, $tx_id);
+
             if (isset($logged_unmatched[$tx_key])) {
                 continue;
             }
 
             foreach ($order_totals as $ot) {
-                if ($tx_amount == $ot['total']) {
+                // FIO reports a booking date with no time of day, so a payment on the same day
+                // as the order cannot be ordered against it. Same day is treated as "paid after
+                // ordering" (a missed payment is worse than a spurious notification); only an
+                // order created on a strictly later day is discarded as a coincidence.
+                if (
+                    $tx_amount == $ot['total']
+                    && $tx_date !== ''
+                    && $ot['created_date'] !== ''
+                    && $ot['created_date'] <= $tx_date
+                ) {
                     $logged_unmatched[$tx_key] = true;
-                    $this->log_unmatched_payment($tx_vs, $tx_amount, $ot['order_id'], $ot['total']);
+                    $this->log_unmatched_payment($tx_own_account, $tx_id, $tx_vs, $tx_amount, $ot['order_id'], $ot['total']);
 
                     break;
                 }
@@ -1213,7 +1261,23 @@ public function render_logging_field() {
         return $processed;
     }
 
-    private function is_duplicate_payment($tx_vs, $tx_amount, $tx_idx, $matched_vs, &$logged_duplicate) {
+    private function get_order_created_date($order) {
+        $created = $order->get_date_created();
+
+        return $created ? $created->format('Y-m-d') : '';
+    }
+
+    private function get_transaction_date($date) {
+        if (!is_string($date) || $date === '') {
+            return '';
+        }
+
+        $transaction_date = date_create_immutable($date);
+
+        return $transaction_date ? $transaction_date->format('Y-m-d') : '';
+    }
+
+    private function is_duplicate_payment($own_account, $tx_id, $tx_vs, $tx_amount, $tx_idx, $matched_vs, &$logged_duplicate) {
         if (empty($tx_vs) || empty($matched_vs[$tx_vs])) {
             return false;
         }
@@ -1222,7 +1286,7 @@ public function render_logging_field() {
             return false;
         }
 
-        $dup_key = $tx_vs . '|' . $tx_amount;
+        $dup_key = $this->transaction_event_key($own_account, $tx_id);
         if (isset($logged_duplicate[$dup_key])) {
             return true;
         }
@@ -1230,12 +1294,12 @@ public function render_logging_field() {
         $logged_duplicate[$dup_key] = true;
         $entry = $matched_vs[$tx_vs][0];
 
-        $this->log_duplicate_payment($entry['order_id'], $tx_vs, $tx_amount, $entry['total']);
+        $this->log_duplicate_payment($own_account, $tx_id, $entry['order_id'], $tx_vs, $tx_amount, $entry['total']);
 
         return true;
     }
 
-    private function mark_order_as_processing($order, $amount) {
+    private function mark_order_as_processing($order, $amount, $own_account, $tx_id) {
         $is_testing = get_option(self::OPTION_TESTING, 0);
 
         $order_id = $order->get_id();
@@ -1264,10 +1328,10 @@ public function render_logging_field() {
             ));
         }
 
-        $this->log_matched_event($order_id, $vs, $amount, $order_total);
+        $this->log_matched_event($own_account, $tx_id, $order_id, $vs, $amount, $order_total);
     }
 
-    private function log_wrong_amount($order_id, $vs, $tx_amount, $order_total) {
+    private function log_wrong_amount($own_account, $tx_id, $order_id, $vs, $tx_amount, $order_total) {
         $this->log_event('wrong_amount', sprintf(
             __('VS %s: zaplatená suma %s sa nezhoduje s požadovanou sumou %s pre objednávku #%d', 'bank-sync'),
             $vs,
@@ -1275,28 +1339,32 @@ public function render_logging_field() {
             number_format($order_total, 2, ',', ' '),
             $order_id
         ), array(
-            'tx_amount' => $tx_amount,
-            'tx_vs'     => $vs,
-            'order_id'  => $order_id,
-            'expected'  => number_format($order_total, 2, ',', ' '),
+            'own_account' => $own_account,
+            'transaction_id' => $tx_id,
+            'tx_amount'  => $tx_amount,
+            'tx_vs'      => $vs,
+            'order_id'   => $order_id,
+            'expected'   => number_format($order_total, 2, ',', ' '),
         ));
     }
 
-    private function log_matched_event($order_id, $vs, $amount, $order_total) {
+    private function log_matched_event($own_account, $tx_id, $order_id, $vs, $amount, $order_total) {
         $this->log_event('matched', sprintf(
             __('Platba pre objednávku #%d bola úspešne spárovaná. VS: %s, Suma: %s', 'bank-sync'),
             $order_id,
             $vs,
             number_format($amount, 2, ',', ' ')
         ), array(
-            'tx_amount' => $amount,
-            'tx_vs'     => $vs,
-            'order_id'  => $order_id,
-            'expected'  => number_format($order_total, 2, ',', ' '),
+            'own_account' => $own_account,
+            'transaction_id' => $tx_id,
+            'tx_amount'  => $amount,
+            'tx_vs'      => $vs,
+            'order_id'   => $order_id,
+            'expected'   => number_format($order_total, 2, ',', ' '),
         ));
     }
 
-    private function log_unmatched_payment($tx_vs, $tx_amount, $order_id, $order_total) {
+    private function log_unmatched_payment($own_account, $tx_id, $tx_vs, $tx_amount, $order_id, $order_total) {
         $vs_label = !empty($tx_vs) ? $tx_vs : __(' prázdny', 'bank-sync');
 
         $this->log_event('unmatched_payment', sprintf(
@@ -1306,24 +1374,28 @@ public function render_logging_field() {
             $order_id,
             number_format($order_total, 2, ',', ' ')
         ), array(
-            'tx_amount' => $tx_amount,
-            'tx_vs'     => $tx_vs,
-            'order_id'  => null,
-            'expected'  => number_format($order_total, 2, ',', ' '),
+            'own_account' => $own_account,
+            'transaction_id' => $tx_id,
+            'tx_amount'  => $tx_amount,
+            'tx_vs'      => $tx_vs,
+            'order_id'   => $order_id,
+            'expected'   => number_format($order_total, 2, ',', ' '),
         ));
     }
 
-    private function log_duplicate_payment($order_id, $tx_vs, $tx_amount, $order_total) {
+    private function log_duplicate_payment($own_account, $tx_id, $order_id, $tx_vs, $tx_amount, $order_total) {
         $this->log_event('duplicate_payment', sprintf(
             __('Duplicitná platba pre objednávku #%d. VS: %s, Suma: %s — platba pre toto VS už bola spárovaná.', 'bank-sync'),
             $order_id,
             $tx_vs,
             number_format($tx_amount, 2, ',', ' ')
         ), array(
-            'tx_amount' => $tx_amount,
-            'tx_vs'     => $tx_vs,
-            'order_id'  => $order_id,
-            'expected'  => number_format($order_total, 2, ',', ' '),
+            'own_account' => $own_account,
+            'transaction_id' => $tx_id,
+            'tx_amount'  => $tx_amount,
+            'tx_vs'      => $tx_vs,
+            'order_id'   => $order_id,
+            'expected'   => number_format($order_total, 2, ',', ' '),
         ));
     }
 
@@ -1427,11 +1499,11 @@ public function render_logging_field() {
             'message'   => $message,
             'tx_amount' => $data['tx_amount'] ?? 0,
             'tx_vs'     => $data['tx_vs'] ?? '',
+            'own_account' => $data['own_account'] ?? '',
+            'transaction_id' => $data['transaction_id'] ?? '',
             'order_id'  => $data['order_id'] ?? null,
             'expected'  => $data['expected'] ?? '',
         );
-
-        $fingerprint = $this->generate_event_fingerprint($entry);
 
         $events = get_option(self::EVENTS_OPTION, array());
 
@@ -1439,13 +1511,18 @@ public function render_logging_field() {
             $events = array();
         }
 
-        $existing_fingerprints = array();
-        foreach ($events as $existing_entry) {
-            $existing_fingerprints[] = $this->generate_event_fingerprint($existing_entry);
-        }
+        $entry_key = $this->transaction_event_key($entry['own_account'], $entry['transaction_id']);
 
-        if (in_array($fingerprint, $existing_fingerprints, true)) {
-            return;
+        foreach ($events as $existing_entry) {
+            $existing_key = $this->transaction_event_key(
+                $existing_entry['own_account'] ?? '',
+                $existing_entry['transaction_id'] ?? ''
+            );
+
+            if (($existing_entry['type'] ?? '') === $type && $existing_key === $entry_key) {
+                $this->notify_error_recipient($entry);
+                return;
+            }
         }
 
         $events[] = $entry;
@@ -1475,14 +1552,10 @@ public function render_logging_field() {
             return;
         }
 
-        $fingerprint = $this->generate_event_fingerprint($entry);
-        $emailed_events = get_option(self::OPTION_EMAILED_EVENTS, array());
+        $own_account = $entry['own_account'] ?? '';
+        $transaction_id = $entry['transaction_id'] ?? '';
 
-        if (!is_array($emailed_events)) {
-            $emailed_events = array();
-        }
-
-        if (in_array($fingerprint, $emailed_events, true)) {
+        if ($this->has_emailed_transaction_event($entry)) {
             return;
         }
 
@@ -1508,21 +1581,144 @@ public function render_logging_field() {
         $body    = str_replace(array_keys($replacements), array_values($replacements), $body);
 
         if (wp_mail($to, $subject, $body)) {
-            $emailed_events[] = $fingerprint;
-            if (count($emailed_events) > 500) {
-                $emailed_events = array_slice($emailed_events, -500);
-            }
-            update_option(self::OPTION_EMAILED_EVENTS, $emailed_events);
+            $this->remember_emailed_transaction_event($own_account, $transaction_id, $type);
         }
     }
 
-    private function generate_event_fingerprint($entry) {
+    private function transaction_event_key($own_account, $transaction_id) {
+        return $own_account . '|' . $transaction_id;
+    }
+
+    /**
+     * The superseded list stores "type|vs|amount|order_id" fingerprints, which cannot be
+     * translated into the per-transaction map. It stays in use for as long as it can still
+     * describe something FIO will hand back: the configured look-back window. Only once that
+     * window has fully elapsed without being widened is the list dropped, so upgrading does
+     * not re-notify about payments the merchant was already told about.
+     */
+    private function maybe_retire_deprecated_emailed_events() {
+        $deprecated = get_option(self::DEPRECATED_OPTION_EMAILED_EVENTS, null);
+        $state = get_option(self::OPTION_EMAILED_EVENTS_DEPRECATION, array());
+        $state = is_array($state) ? $state : array();
+        $look_back_days = $this->get_look_back_days();
+
+        if (empty($deprecated)) {
+            if (!empty($state)) {
+                delete_option(self::OPTION_EMAILED_EVENTS_DEPRECATION);
+            }
+            return;
+        }
+
+        $started = isset($state['started']) ? (int) $state['started'] : 0;
+        $granted = isset($state['days']) ? (int) $state['days'] : 0;
+
+        if ($started < 1) {
+            update_option(self::OPTION_EMAILED_EVENTS_DEPRECATION, array(
+                'started' => current_time('timestamp'),
+                'days'    => $look_back_days,
+            ));
+            return;
+        }
+
+        // A wider history setting extends the window rather than cutting it short.
+        if ($look_back_days > $granted) {
+            update_option(self::OPTION_EMAILED_EVENTS_DEPRECATION, array(
+                'started' => $started,
+                'days'    => $look_back_days,
+            ));
+            return;
+        }
+
+        if ((current_time('timestamp') - $started) >= $granted * DAY_IN_SECONDS) {
+            delete_option(self::DEPRECATED_OPTION_EMAILED_EVENTS);
+            delete_option(self::OPTION_EMAILED_EVENTS_DEPRECATION);
+        }
+    }
+
+    /**
+     * Consumes one entry from the deprecated list, reporting whether it suppressed this
+     * event. Each legacy entry stands for exactly one notification that was already sent,
+     * so it may suppress exactly one event in total. It is removed as it is used, otherwise
+     * its content-based match would keep silencing every later payment that happens to share
+     * the same VS and amount for as long as the list is kept.
+     */
+    private function consume_deprecated_emailed_event($entry) {
+        $deprecated = get_option(self::DEPRECATED_OPTION_EMAILED_EVENTS, array());
+
+        if (!is_array($deprecated) || empty($deprecated)) {
+            return false;
+        }
+
+        $position = array_search($this->deprecated_event_fingerprint($entry), $deprecated, true);
+
+        if ($position === false) {
+            return false;
+        }
+
+        unset($deprecated[$position]);
+        update_option(self::DEPRECATED_OPTION_EMAILED_EVENTS, array_values($deprecated));
+
+        return true;
+    }
+
+    private function deprecated_event_fingerprint($entry) {
         return sprintf('%s|%s|%s|%s',
             $entry['type'],
             $entry['tx_vs'] ?? '',
             $entry['tx_amount'] ?? 0,
             $entry['order_id'] ?? 0
         );
+    }
+
+    private function get_emailed_transaction_events() {
+        $emailed = get_option(self::OPTION_EMAILED_TRANSACTION_EVENTS, array());
+
+        return is_array($emailed) ? $emailed : array();
+    }
+
+    private function has_emailed_transaction_event($entry) {
+        $own_account = $entry['own_account'] ?? '';
+        $transaction_id = $entry['transaction_id'] ?? '';
+        $type = $entry['type'];
+
+        $emailed = $this->get_emailed_transaction_events();
+        $key = $this->transaction_event_key($own_account, $transaction_id);
+
+        if (isset($emailed[$key]) && in_array($type, (array) $emailed[$key], true)) {
+            return true;
+        }
+
+        // Absorbed by the deprecated list. The transaction is recorded in the per-transaction
+        // map straight away, so every later sync identifies it exactly and never has to
+        // consult the legacy list for it again.
+        if ($this->consume_deprecated_emailed_event($entry)) {
+            $this->remember_emailed_transaction_event($own_account, $transaction_id, $type);
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private function remember_emailed_transaction_event($own_account, $transaction_id, $type) {
+        $emailed = $this->get_emailed_transaction_events();
+        $key = $this->transaction_event_key($own_account, $transaction_id);
+
+        $types = isset($emailed[$key]) && is_array($emailed[$key]) ? $emailed[$key] : array();
+
+        if (in_array($type, $types, true)) {
+            return;
+        }
+
+        $types[] = $type;
+        $emailed[$key] = $types;
+
+        // Insertion order is preserved, so the oldest transaction drops out first.
+        if (count($emailed) > 500) {
+            $emailed = array_slice($emailed, -500, null, true);
+        }
+
+        update_option(self::OPTION_EMAILED_TRANSACTION_EVENTS, $emailed);
     }
 
     private function email_event_defaults() {
