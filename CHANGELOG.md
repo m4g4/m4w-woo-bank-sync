@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.3
+
+- Transactions without a variable symbol are no longer dropped. A VS is only needed for matching against an order, so transactions without one are now still handed to the `m4w_bank_sync_handle_transaction` filter — the wholesale plugin, which identifies customers by their IBAN, can now record payments that arrive without a VS.
+
 ## 1.3.2
 
 - The counterparty account (`column_2`) is no longer treated as a mandatory field. FIO marks it optional and leaves it empty for cash deposits and withdrawals, so requiring it silently discarded real payments that carried a usable variable symbol. It was never used for matching anyway. Only the fields the FIO schema actually requires are enforced now: amount (`column_1`), date (`column_0`) and movement ID (`column_22`).
