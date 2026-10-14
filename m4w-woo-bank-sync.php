@@ -2,7 +2,7 @@
 /*
 Plugin Name: M4W Bank Sync
 Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
-Version: 1.3.3
+Version: 1.3.4
 Author: m4g4
 License: MIT
 Text Domain: m4w-bank-sync
@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('M4W_BANK_SYNC_VERSION', '1.3.2');
+define('M4W_BANK_SYNC_VERSION', '1.3.4');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -33,6 +33,8 @@ class M4W_Woo_Bank_Transaction_Sync {
     const OPTION_ERROR_EMAIL = 'm4w_bank_sync_error_email';
     const OPTION_EMAIL_EVENTS = 'm4w_bank_sync_email_events';
     const OPTION_EMAILED_TRANSACTION_EVENTS = 'm4w_bank_sync_emailed_transaction_events';
+    const OPTION_MATCHED_TRANSACTIONS = 'm4w_bank_sync_matched_transactions';
+    const MATCHED_TRANSACTIONS_MAX = 5000;
     const DEPRECATED_OPTION_EMAILED_EVENTS = 'm4w_bank_sync_emailed_events';
     const OPTION_EMAILED_EVENTS_DEPRECATION = 'm4w_bank_sync_emailed_events_deprecation';
     const API_URL         = 'https://fioapi.fio.cz/v1/rest/periods';
@@ -911,20 +913,22 @@ public function render_logging_field() {
         $tokens = get_option(self::OPTION_TOKENS, array());
         $processed_total = 0;
 
-        $look_back_days = $this->get_look_back_days();
-        $look_back_date = date('Y-m-d', strtotime('-' . $look_back_days . ' days'));
+        $look_back_date = $this->look_back_cutoff_date();
 
         $last_run = get_option('m4w_bank_sync_last_run', false);
         if ($last_run) {
-            $last_run_date = date('Y-m-d', strtotime($last_run));
+            // Stored as site-local wall time by current_time('mysql'), so its date part is
+            // already the site-local date: no timezone conversion needed.
+            $last_run_date = substr((string) $last_run, 0, 10);
             $date_from = ($last_run_date > $look_back_date) ? $look_back_date : $last_run_date;
         } else {
             $date_from = $look_back_date;
         }
 
         $this->log(sprintf(__('Fetching from %s', 'bank-sync'), $date_from));
+        $this->prepare_matched_transactions($date_from);
 
-        $date_to = date('Y-m-d');
+        $date_to = $this->today_date_string();
         $account_summary = array();
 
         foreach ($tokens as $index => $tok) {
@@ -948,7 +952,7 @@ public function render_logging_field() {
                 continue;
             }
 
-            $processed = $this->process_transactions($transactions, $on_hold_orders);
+            $processed = $this->process_transactions($transactions, $on_hold_orders, $date_from);
             $processed_total += $processed;
 
             $summary['tx_count'] = count($transactions);
@@ -1134,7 +1138,7 @@ public function render_logging_field() {
         return (bool) has_filter(self::FILTER_HANDLE_TRANSACTION);
     }
 
-    protected function process_transactions($transactions, $orders = null) {
+    protected function process_transactions($transactions, $orders = null, $retention_cutoff_date = null) {
         $is_testing = get_option(self::OPTION_TESTING, 0);
 
         if ($is_testing) {
@@ -1159,6 +1163,8 @@ public function render_logging_field() {
         $logged_duplicate = array();
         $matched_vs = array();
         $order_cache = array();
+        $matched_transactions = $this->get_matched_transactions();
+        $matched_added = false;
 
         foreach ($orders as $order_id) {
             $order = $this->get_order_from_cache($order_id, $order_cache);
@@ -1182,6 +1188,9 @@ public function render_logging_field() {
 
                 if ($tx_vs === $vs && $tx_amount >= $order_total) {
                     $this->mark_order_as_processing($order, $tx_amount, $tx_own_account, $tx_id);
+                    if ($this->remember_matched_transaction($matched_transactions, $tx_own_account, $tx_id, $tx['date'] ?? '')) {
+                        $matched_added = true;
+                    }
                     $matched_vs[$vs][] = array(
                         'order_id' => $order_id,
                         'tx_idx'   => $idx,
@@ -1204,6 +1213,12 @@ public function render_logging_field() {
 
         if ($is_testing && $processed > 0) {
             $this->log(sprintf(__('Testovací režim: Celkom by sa spracovalo %d objednávok.', 'bank-sync'), $processed));
+        }
+
+        // Write once per batch instead of once per matched order.
+        if ($matched_added) {
+            $matched_transactions = $this->prune_matched_transactions($matched_transactions, $retention_cutoff_date);
+            update_option(self::OPTION_MATCHED_TRANSACTIONS, $matched_transactions);
         }
 
         $order_vs_map = array();
@@ -1246,6 +1261,14 @@ public function render_logging_field() {
             $tx_date = $this->get_transaction_date($tx['date'] ?? '');
             $tx_id = (string) $tx['id'];
             $tx_own_account = (string) ($tx['own_account'] ?? '');
+
+            // A transaction that matched an order in an earlier run must never be blamed on an
+            // unrelated order here. The satisfied order has since left the on-hold set, so it
+            // is gone from $order_vs_map, and this pass would otherwise pair the payment with
+            // any other order that happens to carry the same total.
+            if (isset($matched_transactions[$this->transaction_event_key($tx_own_account, $tx_id)])) {
+                continue;
+            }
 
             if ($this->is_duplicate_payment($tx_own_account, $tx_id, $tx_vs, $tx_amount, $idx, $matched_vs, $logged_duplicate)) {
                 continue;
@@ -1609,6 +1632,140 @@ public function render_logging_field() {
 
     private function transaction_event_key($own_account, $transaction_id) {
         return $own_account . '|' . $transaction_id;
+    }
+
+    /**
+     * Transactions that have already been matched to an order, keyed like the event map. This
+     * survives across syncs (the matched order leaves the on-hold set, so its VS disappears
+     * from the batch) and is independent of email settings and of the 100-entry event log, so
+     * a payment can never be matched first and reported as unmatched on a later run.
+     */
+    private function get_matched_transactions() {
+        $matched = get_option(self::OPTION_MATCHED_TRANSACTIONS, array());
+
+        if (!is_array($matched)) {
+            return array();
+        }
+
+        $normalized = array();
+        foreach ($matched as $key => $entry) {
+            $normalized[$key] = $this->normalize_matched_transaction_entry($entry);
+        }
+
+        return $normalized;
+    }
+
+    private function remember_matched_transaction(&$matched, $own_account, $transaction_id, $date = '') {
+        if ($transaction_id === '') {
+            return false;
+        }
+
+        $key = $this->transaction_event_key($own_account, $transaction_id);
+        $date = $this->normalize_date_string($date);
+
+        if (isset($matched[$key])) {
+            if ($date !== '' && empty($matched[$key]['date'])) {
+                $matched[$key]['date'] = $date;
+
+                return true;
+            }
+
+            return false;
+        }
+
+        $matched[$key] = array(
+            'date' => $date !== '' ? $date : $this->today_date_string(),
+        );
+
+        return true;
+    }
+
+    private function prepare_matched_transactions($retention_cutoff_date = null) {
+        $matched = $this->get_matched_transactions();
+        $original = $matched;
+        $events = get_option(self::EVENTS_OPTION, array());
+
+        if (is_array($events)) {
+            foreach ($events as $event) {
+                if (($event['type'] ?? '') !== 'matched') {
+                    continue;
+                }
+
+                $transaction_id = (string) ($event['transaction_id'] ?? '');
+                if ($transaction_id === '') {
+                    continue;
+                }
+
+                $key = $this->transaction_event_key($event['own_account'] ?? '', $transaction_id);
+                if (isset($matched[$key])) {
+                    continue;
+                }
+
+                $matched[$key] = array(
+                    'date' => $this->normalize_date_string($event['timestamp'] ?? '') ?: $this->today_date_string(),
+                );
+            }
+        }
+
+        $pruned_original = $this->prune_matched_transactions($original, $retention_cutoff_date);
+        $matched = $this->prune_matched_transactions($matched, $retention_cutoff_date);
+
+        // Persist real cleanup, but avoid rewriting when old backfilled events are pruned
+        // immediately and the stored option is already in its pruned form.
+        if ($pruned_original !== $original || $matched !== $pruned_original) {
+            update_option(self::OPTION_MATCHED_TRANSACTIONS, $matched);
+        }
+    }
+
+    private function prune_matched_transactions($matched, $retention_cutoff_date = null) {
+        $cutoff = $this->normalize_date_string($retention_cutoff_date ?? '') ?: $this->look_back_cutoff_date();
+
+        foreach ($matched as $key => $entry) {
+            $date = $entry['date'] ?? '';
+
+            if ($date !== '' && $date < $cutoff) {
+                unset($matched[$key]);
+            }
+        }
+
+        // Backstop against a very large look-back window: the date prune is the primary bound,
+        // but this keeps the autoloaded option from growing without limit. Insertion order is
+        // preserved, so the oldest entries drop first.
+        if (count($matched) > self::MATCHED_TRANSACTIONS_MAX) {
+            $matched = array_slice($matched, -self::MATCHED_TRANSACTIONS_MAX, null, true);
+        }
+
+        return $matched;
+    }
+
+    private function normalize_matched_transaction_entry($entry) {
+        if (is_array($entry)) {
+            return array(
+                'date' => $this->normalize_date_string($entry['date'] ?? ''),
+            );
+        }
+
+        return array(
+            'date' => $this->today_date_string(),
+        );
+    }
+
+    private function normalize_date_string($date) {
+        if (!is_string($date) || $date === '') {
+            return '';
+        }
+
+        $parsed = date_create_immutable($date);
+
+        return $parsed ? $parsed->format('Y-m-d') : '';
+    }
+
+    private function today_date_string() {
+        return wp_date('Y-m-d');
+    }
+
+    private function look_back_cutoff_date() {
+        return wp_date('Y-m-d', time() - $this->get_look_back_days() * DAY_IN_SECONDS);
     }
 
     /**
