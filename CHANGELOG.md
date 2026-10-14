@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.3
+
+- A payment that was already matched to an order is no longer reported as an unmatched payment on a later sync. Once an order is paid it leaves the on-hold set, so the previous run's match was invisible to the next run, which could blame the same payment on any other order that happened to carry the same total. Matched transactions are now remembered per account, recent matched events are backfilled into that memory, and entries are kept for the configured FIO look-back window up to a 5000-entry safety cap.
+
 ## 1.3.2
 
 - The counterparty account (`column_2`) is no longer treated as a mandatory field. FIO marks it optional and leaves it empty for cash deposits and withdrawals, so requiring it silently discarded real payments that carried a usable variable symbol. It was never used for matching anyway. Only the fields the FIO schema actually requires are enforced now: amount (`column_1`), date (`column_0`) and movement ID (`column_22`).
