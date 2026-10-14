@@ -1,8 +1,13 @@
 # Changelog
 
-## 1.3.3
+## 1.3.4
 
 - A payment that was already matched to an order is no longer reported as an unmatched payment on a later sync. Once an order is paid it leaves the on-hold set, so the previous run's match was invisible to the next run, which could blame the same payment on any other order that happened to carry the same total. Matched transactions are now remembered per account, recent matched events are backfilled into that memory, and entries are kept for the configured FIO look-back window up to a 5000-entry safety cap.
+
+## 1.3.3
+
+- Transactions without a variable symbol are no longer dropped. A VS is only needed for matching against an order, so transactions without one are now still handed to the `m4w_bank_sync_handle_transaction` filter — the wholesale plugin, which identifies customers by their IBAN, can now record payments that arrive without a VS.
+
 
 ## 1.3.2
 

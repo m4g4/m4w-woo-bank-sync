@@ -2,7 +2,7 @@
 /*
 Plugin Name: M4W Bank Sync
 Description: Automatically syncs FIO bank transactions with WooCommerce on-hold orders.
-Version: 1.3.3
+Version: 1.3.4
 Author: m4g4
 License: MIT
 Text Domain: m4w-bank-sync
@@ -13,7 +13,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('M4W_BANK_SYNC_VERSION', '1.3.3');
+define('M4W_BANK_SYNC_VERSION', '1.3.4');
 
 class M4W_Woo_Bank_Transaction_Sync {
 
@@ -1073,7 +1073,10 @@ public function render_logging_field() {
             // real payments that carry a usable VS.
             $account = $this->transaction_column_value($column_data, 'account');
 
-            if ($amount > 0 && !empty($vs)) {
+            // A variable symbol is only needed for matching against an order. Transactions
+            // without one are still handed to the transaction filter (e.g. the wholesale
+            // plugin, which identifies customers by IBAN) — so they cannot be dropped here.
+            if ($amount > 0) {
                 $transactions[] = array(
                     'amount'       => $amount,
                     'vs'           => $vs,
